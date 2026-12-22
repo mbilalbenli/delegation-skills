@@ -132,3 +132,19 @@ Tests use local files and simulated provider commands; no paid generation is req
 ## License
 
 [MIT](LICENSE).
+
+### Worker lifecycle safety
+
+On Linux, detached workers require kernel/Python pidfd support (Linux kernel 5.3+ and Python with pidfd APIs) and a dedicated supervisor
+registered as a child subreaper. The supervisor signals only positively identified owned
+descendants, including detached helpers adopted after their original parent exits.
+If its supervisor disappears or cleanup cannot be verified, do not resume or prune that
+job automatically: inspect the original provider/session manually. State and session metadata
+are published together only after final progress is recorded. This does not constitute
+evidence of cancellation in a remote provider.
+
+OpenCode jobs use a private `run --standalone` server. On Unix, a graceful exit code 143
+following the stop request is required to confirm provider-level cancellation (OpenCode
+2.2.6+); forced termination or Windows local containment without such a receipt is reported
+as unverified. Session inspection remains read-only before a resume. See the
+[OpenCode CLI manual](https://opencode.ai/docs/cli/commands/).

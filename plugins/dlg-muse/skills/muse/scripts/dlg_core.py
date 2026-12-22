@@ -28,6 +28,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import stat
 import tempfile
 import threading
 import time
@@ -46,7 +47,9 @@ PINNED_PROVIDER: tuple[str, list[str]] | None = None
 
 def native_on_path(command: str) -> str | None:
     if not IS_WINDOWS:
-        return shutil.which(command)
+        paths = [entry for entry in os.environ.get("PATH", os.defpath).split(os.pathsep)
+                 if os.path.isabs(entry)]
+        return shutil.which(command, path=os.pathsep.join(paths)) if paths else None
     # Python <3.12 may prepend cwd in shutil.which on Windows; never search it.
     suffixes = ("",) if pathlib.Path(command).suffix else (".exe", ".com", ".cmd", ".bat")
     cwd = pathlib.Path.cwd().resolve()
@@ -190,10 +193,21 @@ def retry_state_access(operation):
             time.sleep(.01 * (attempt + 1))
 
 
+def normalize_unicode(value: Any) -> Any:
+    """Provider JSON can legally contain escaped isolated surrogate code points."""
+    if isinstance(value, str):
+        return re.sub(r"[\ud800-\udfff]", "\ufffd", value)
+    if isinstance(value, dict):
+        return {normalize_unicode(k): normalize_unicode(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [normalize_unicode(v) for v in value]
+    return value
+
+
 def atomic_write_json(path: pathlib.Path, data: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    tmp.write_text(json.dumps(normalize_unicode(data), indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     retry_state_access(lambda: os.replace(tmp, path))
 
 
@@ -232,9 +246,12 @@ def process_identity(pid: int | None) -> str | None:
     if IS_WINDOWS:
         return dlg_windows.identity(pid)
     try:
-        raw = pathlib.Path(f"/proc/{pid}/stat").read_text()
-        return raw[raw.rfind(")") + 2:].split()[19]  # Linux process start ticks
+        raw = pathlib.Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+        fields = raw[raw.rfind(")") + 2:].split()
+        return None if fields[0] == "Z" else fields[19]  # Linux process start ticks
     except (OSError, IndexError):
+        if sys.platform.startswith("linux"):
+            return None
         try:
             proc = subprocess.run(["ps", "-p", str(pid), "-o", "lstart="], capture_output=True,
                                   text=True, timeout=2, check=False, env={**os.environ, "LC_ALL": "C"})
@@ -329,7 +346,7 @@ def process_table() -> dict[int, tuple[int, int, float]]:
             if not entry.name.isdigit():
                 continue
             try:
-                raw = (entry / "stat").read_text()
+                raw = (entry / "stat").read_text(encoding="utf-8", errors="replace")
             except OSError:
                 continue
             fields = raw[raw.rfind(")") + 2:].split()
@@ -379,6 +396,63 @@ def tree_cpu(root_pid: int) -> tuple[float, int]:
     return sum(table[p][2] for p in members if p in table), len(members)
 
 
+def enable_linux_subreaper() -> None:
+    """Only called by the dedicated supervisor, before any provider starts."""
+    import ctypes
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(36, 1, 0, 0, 0) != 0:  # PR_SET_CHILD_SUBREAPER
+        raise OSError(ctypes.get_errno(), "cannot establish Linux child containment")
+    if not hasattr(os, "pidfd_open") or not hasattr(signal, "pidfd_send_signal"):
+        raise OSError("Linux pidfd support is required for safe provider cleanup")
+    fd = os.pidfd_open(os.getpid())
+    os.close(fd)
+
+
+def descendants(root_pid: int, table: dict[int, tuple[int, int, float]]) -> set[int]:
+    members = {root_pid}
+    while True:
+        added = {p for p, (parent, _, _) in table.items() if parent in members} - members
+        if not added:
+            return members - {root_pid}
+        members.update(added)
+
+
+def cleanup_linux(child: subprocess.Popen, grace: float = 2.0) -> bool:
+    """A subreaper owns adopted detached helpers until they are gone.
+    Signal only stable pidfds of descendants, never a reused PID or process group.
+    waitpid(ECHILD) proves no children remain, including adopted descendants.
+    """
+    root = os.getpid()
+    for sig, budget in ((signal.SIGTERM, grace), (signal.SIGKILL, 3.0)):
+        deadline = time.monotonic() + budget
+        while True:
+            if child.poll() is not None:
+                try:
+                    while os.waitpid(-1, os.WNOHANG)[0]:
+                        pass
+                except ChildProcessError:
+                    return True
+            for pid in descendants(root, process_table()):
+                identity = process_identity(pid)
+                if identity is None:
+                    continue
+                try:
+                    fd = os.pidfd_open(pid)
+                    try:
+                        if process_identity(pid) == identity and pid in descendants(root, process_table()):
+                            signal.pidfd_send_signal(fd, sig)
+                    finally:
+                        os.close(fd)
+                except (ProcessLookupError, PermissionError):
+                    pass
+                except OSError:
+                    return False
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(.05)
+    return False
+
+
 def kill_tree(root_pid: int, grace: float = 5.0) -> None:
     """SIGTERM then SIGKILL the process group and stray descendants of root_pid."""
     if IS_WINDOWS:
@@ -388,6 +462,47 @@ def kill_tree(root_pid: int, grace: float = 5.0) -> None:
         subprocess.run([str(tool), "/PID", str(root_pid), "/T", "/F"], stdin=subprocess.DEVNULL,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=max(5, grace),
                        **DETACH_OPTIONS)
+        return
+    if sys.platform.startswith("linux"):
+        # This helper is for a still-owned direct child (e.g. JSON-RPC timeout).
+        # The supervisor uses cleanup_linux instead, including adopted orphans.
+        if not hasattr(os, "pidfd_open") or not hasattr(signal, "pidfd_send_signal"):
+            return
+        owned = {}
+        try:
+            for sig, budget in ((signal.SIGTERM, grace), (signal.SIGKILL, 0)):
+                deadline = time.monotonic() + budget
+                while True:
+                    table = process_table()
+                    if table.get(root_pid, (None,))[0] == os.getpid():
+                        for pid in descendants(root_pid, table) | {root_pid}:
+                            if pid in owned:
+                                continue
+                            identity = process_identity(pid)
+                            if identity is None:
+                                continue
+                            try:
+                                fd = os.pidfd_open(pid)
+                                check = process_table()
+                                if (process_identity(pid) == identity
+                                    and check.get(root_pid, (None,))[0] == os.getpid()
+                                    and (pid == root_pid or pid in descendants(root_pid, check))):
+                                    owned[pid] = fd
+                                else:
+                                    os.close(fd)
+                            except OSError:
+                                continue
+                    for fd in owned.values():
+                        try:
+                            signal.pidfd_send_signal(fd, sig)
+                        except OSError:
+                            pass
+                    if time.monotonic() >= deadline:
+                        break
+                    time.sleep(.05)
+        finally:
+            for fd in owned.values():
+                os.close(fd)
         return
     for sig in (signal.SIGTERM, signal.SIGKILL):
         targets = process_tree(root_pid)
@@ -474,6 +589,9 @@ class Adapter:
                 prompt_path: pathlib.Path, result_path: pathlib.Path) -> tuple[list[str], pathlib.Path | None]:
         """Return argv and an optional file to feed on stdin."""
         raise NotImplementedError
+
+    def child_env(self) -> dict[str, str]:
+        return dict(os.environ)
 
     def parse(self, event: dict[str, Any], state: TurnState) -> list[dict[str, str]]:
         """Update state from one JSON event; return progress items {kind, text}."""
@@ -583,7 +701,7 @@ class JsonRpcStdio:
 
     def __init__(self, argv: list[str], cwd: str | None = None):
         options = dict(cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                       text=True, encoding="utf-8", **DETACH_OPTIONS)
+                       text=True, encoding="utf-8", errors="replace", **DETACH_OPTIONS)
         argv = provider_argv(argv)
         self.containment = None
         if IS_WINDOWS:
@@ -700,8 +818,12 @@ def resolve_root(adapter: Adapter, explicit: str | None) -> pathlib.Path:
         raise OSError(f"Cannot write {root}; set a private DLG_STATE_HOME or --state-dir.")
     fallback = pathlib.Path(tempfile.gettempdir()) / f"dlg-state-{os.getuid()}" / adapter.cli
     print(f"{adapter.skill}: warning: {root} is not writable; using {fallback}", file=sys.stderr)
-    fallback.mkdir(parents=True, exist_ok=True)
-    return fallback.resolve()
+    for directory in (fallback.parent, fallback):
+        directory.mkdir(mode=0o700, exist_ok=True)
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise OSError(f"Unsafe fallback state directory: {directory}; set a private DLG_STATE_HOME.")
+    return fallback
 
 
 def turn_files(job_dir: pathlib.Path, turn: int) -> dict[str, pathlib.Path]:
@@ -716,7 +838,9 @@ def turn_files(job_dir: pathlib.Path, turn: int) -> dict[str, pathlib.Path]:
 
 def job_path(root: pathlib.Path, job_id: str) -> pathlib.Path:
     path = root / job_id
-    if not re.fullmatch(r"[A-Za-z0-9._-]+", job_id) or not (path / "job.json").exists():
+    if (job_id in {".", ".."} or not re.fullmatch(r"[A-Za-z0-9._-]+", job_id)
+            or path.is_symlink() or not path.is_dir() or (path / "job.json").is_symlink()
+            or not (path / "job.json").is_file()):
         raise SystemExit(f"unknown job: {job_id} (state: {root})")
     return path
 
@@ -731,7 +855,7 @@ def save_job(job_dir: pathlib.Path, job: dict[str, Any]) -> None:
 
 
 def append_progress(job_dir: pathlib.Path, turn: int, items: Iterable[dict[str, str]]) -> None:
-    lines = [json.dumps({"ts": iso(), "turn": turn, **item}, ensure_ascii=False) for item in items]
+    lines = [json.dumps(normalize_unicode({"ts": iso(), "turn": turn, **item}), ensure_ascii=False) for item in items]
     if lines:
         with (job_dir / "progress.jsonl").open("a", encoding="utf-8") as fh:
             fh.write("\n".join(lines) + "\n")
@@ -756,6 +880,10 @@ def effective_state(job: dict[str, Any]) -> str:
         if not started or (now() - started).total_seconds() > 10:
             return "orphaned"
     return state
+
+
+def cleanup_unconfirmed(job: dict[str, Any]) -> bool:
+    return effective_state(job) == "orphaned" or current_turn(job).get("cleanup_verified") is False
 
 
 def resolve_yolo(args: argparse.Namespace, previous: bool | None = None) -> bool:
@@ -854,7 +982,7 @@ def supervise(adapter: Adapter, root: pathlib.Path, job_id: str, generation: int
     events_fh = open(files["events"], "ab")
     stderr_fh = open(files["stderr"], "ab")
     try:
-        child_env = {**os.environ, "DLG_TURN_STOP_FILE": str(stop_path), "PYTHONIOENCODING": "utf-8"}
+        child_env = {**adapter.child_env(), "DLG_TURN_STOP_FILE": str(stop_path), "PYTHONIOENCODING": "utf-8"}
         if stop_path.exists():
             update(state="stopped", reason="stopped before provider launch", finished_at=iso())
             return 0
@@ -862,6 +990,8 @@ def supervise(adapter: Adapter, root: pathlib.Path, job_id: str, generation: int
                               close_fds=True, env=child_env, **DETACH_OPTIONS)
         worker_argv = provider_argv(argv)
         containment = None
+        if sys.platform.startswith("linux"):
+            enable_linux_subreaper()
         if IS_WINDOWS:
             child, containment = dlg_windows.gated_popen(worker_argv, **launch_options)
         else:
@@ -875,147 +1005,206 @@ def supervise(adapter: Adapter, root: pathlib.Path, job_id: str, generation: int
         if stdin_path:
             stdin.close()
 
-    update(state="running", child_pid=child.pid, command=[argv[0], "<arguments redacted>"])
-    append_progress(job_dir, number, [{"kind": "state", "text": f"{adapter.label} turn {number} started (pid {child.pid})"}])
+    def emergency_cleanup() -> None:
+        if containment:
+            containment.close()
+        elif sys.platform.startswith("linux"):
+            cleanup_linux(child)
+        elif child.poll() is None:
+            kill_tree(child.pid)
 
-    parse = TurnState()
-    offset = 0
-    pending = b""
-    stderr_size = 0
-    last_cpu, procs = tree_cpu(child.pid)
-    started = time.monotonic()
-    last_activity = started
-    last_activity_kind = "start"
-    reason: str | None = None
-    final_state: str | None = None
-
-    def read_new_events(*, eof: bool = False) -> bool:
-        nonlocal offset, pending
-        try:
-            with open(files["events"], "rb") as fh:
-                fh.seek(offset)
-                chunk = fh.read()
-        except OSError:
-            return False
-        if not chunk and not (eof and pending):
-            return False
-        offset += len(chunk)
-        data = pending + chunk
-        lines = data.split(b"\n")
-        pending = b"" if eof else lines.pop()
-        items: list[dict[str, str]] = []
-        for raw in lines:
-            raw = raw.strip()
-            if not raw:
-                continue
-            parse.counters["events"] += 1
-            try:
-                event = json.loads(raw)
-            except json.JSONDecodeError:
-                items.append({"kind": "output", "text": clip(raw.decode("utf-8", "replace"))})
-                continue
-            if isinstance(event, dict):
-                try:
-                    items.extend(adapter.parse(event, parse))
-                except Exception as exc:  # a parser bug must not kill supervision
-                    items.append({"kind": "warning", "text": f"event parse error: {exc}"})
-        append_progress(job_dir, number, items)
-        return True
-
-    while True:
-        exited = child.poll() is not None
-        got_events = read_new_events()
-        try:
-            size = files["stderr"].stat().st_size
-        except OSError:
-            size = stderr_size
-        got_stderr = size != stderr_size
-        stderr_size = size
-        cpu, count = tree_cpu(child.pid) if not exited else (last_cpu, 0)
-        busy = cpu - last_cpu >= max(0.01, CPU_ACTIVITY_SHARE * poll) or count != procs
-        last_cpu, procs = max(cpu, last_cpu), count
-        tick = time.monotonic()
-        if got_events or got_stderr or busy:
-            last_activity = tick
-            last_activity_kind = "events" if got_events else ("stderr" if got_stderr else "cpu")
-        idle_for = tick - last_activity
-        update(heartbeat_at=iso(), last_activity_at=iso(now() - dt.timedelta(seconds=idle_for)),
-               last_activity_kind=last_activity_kind, cpu_seconds=round(last_cpu, 1), processes=count,
-               session_id=parse.session_id or current_turn(job).get("session_id"),
-               counters=dict(parse.counters), last_step=parse.last_step, todo=parse.todo, model=parse.model)
-        if exited:
-            break
-        if stop_requested["signal"] is not None or stop_path.exists():
-            final_state, reason = "stopped", "stopped by lead agent"
-        elif idle_limit and idle_for >= idle_limit:
-            final_state, reason = "timed_out", f"no output or CPU activity for {human(idle_for)} (idle timeout {human(idle_limit)})"
-        elif max_runtime and tick - started >= max_runtime:
-            final_state, reason = "timed_out", f"max runtime {human(max_runtime)} reached"
-        if final_state:
-            append_progress(job_dir, number, [{"kind": "state", "text": reason}])
-            if adapter.cli == "claude-bg":
-                # Its daemon may outlive the local watcher process tree.
-                stop_path.touch(exist_ok=True)
-                try:
-                    child.wait(timeout=25)
-                except subprocess.TimeoutExpired:
-                    pass
-            if containment:
-                containment.close()
-            else:
-                kill_tree(child.pid)
-            child.wait()
-            break
-        time.sleep(poll)
-
-    exit_code = child.returncode
-    if containment:
-        containment.close()
-    elif not IS_WINDOWS:
-        kill_tree(child.pid, grace=2.0)  # reap helpers (MCP servers etc.) left behind by the CLI
-    read_new_events(eof=True)
-    final_state, reason = reconcile_background_stop(adapter.cli, parse.outcome, final_state, reason, stop_path.exists())
-    if not final_state:
-        if parse.outcome == "failed" or (exit_code != 0 and parse.outcome != "success"):
-            final_state = "failed"
-            reason = parse.error or f"{adapter.binary} exited with code {exit_code}"
-        elif parse.outcome == "success":
-            final_state = "completed"
-            reason = None
-        else:
-            final_state = "unverified"
-            reason = "provider exited without a recognized terminal result; inspect the captured session/log before retrying"
-    if parse.final_text and not (files["result"].exists() and files["result"].stat().st_size):
-        files["result"].write_text(parse.final_text.rstrip() + "\n", encoding="utf-8")
-    extra: dict[str, Any] = {}
+    finalized = False
     try:
-        extra = adapter.after_turn(binary, job_dir, current_turn(load_job(job_dir)), parse) or {}
-    except Exception as exc:
-        extra = {"after_turn_error": str(exc)}
-    if final_state == "completed" and parse.outcome == "failed":
-        final_state, reason = "failed", parse.error
-    quota = parse.quota
-    if not quota and final_state == "failed":
-        quota = quota_hint(reason) or quota_hint("\n".join(read_tail(files["stderr"], 20)))
-    if quota:
-        extra["quota"] = quota
-        append_progress(job_dir, number, [{"kind": "warning", "text": "quota exhausted"
-                                           + (f"; resets at {quota['resets_at']}" if quota.get("resets_at") else "")}])
-        try:
-            record_usage(root, last_quota_error={**quota, "at": iso(), "job_id": job_id, "turn": number})
-        except OSError:
-            pass
-    session_id = parse.session_id or current_turn(load_job(job_dir)).get("session_id")
-    update(state=final_state, reason=reason, exit_code=exit_code, finished_at=iso(), session_id=session_id,
-           counters=dict(parse.counters), last_step=parse.last_step, todo=parse.todo, **extra)
-    job = load_job(job_dir)
-    if session_id:
-        job["session_id"] = session_id
-        save_job(job_dir, job)
-    summary = f"turn {number} {final_state}" + (f": {reason}" if reason else "")
-    append_progress(job_dir, number, [{"kind": "state", "text": summary}])
-    return 0
+        update(state="running", child_pid=child.pid, command=[argv[0], "<arguments redacted>"])
+        append_progress(job_dir, number, [{"kind": "state", "text": f"{adapter.label} turn {number} started (pid {child.pid})"}])
 
+        parse = TurnState()
+        offset = 0
+        pending = b""
+        stderr_size = 0
+        last_cpu, procs = tree_cpu(child.pid)
+        started = time.monotonic()
+        last_activity = started
+        last_activity_kind = "start"
+        reason: str | None = None
+        final_state: str | None = None
+        cleanup_verified = True
+        provider_stop_confirmed = True
+
+        def read_new_events(*, eof: bool = False) -> bool:
+            nonlocal offset, pending
+            try:
+                with open(files["events"], "rb") as fh:
+                    fh.seek(offset)
+                    chunk = fh.read()
+            except OSError:
+                return False
+            if not chunk and not (eof and pending):
+                return False
+            offset += len(chunk)
+            data = pending + chunk
+            lines = data.split(b"\n")
+            pending = b"" if eof else lines.pop()
+            items: list[dict[str, str]] = []
+            for raw in lines:
+                raw = raw.strip()
+                if not raw:
+                    continue
+                parse.counters["events"] += 1
+                try:
+                    event = normalize_unicode(json.loads(raw))
+                except (json.JSONDecodeError, UnicodeDecodeError):
+                    items.append({"kind": "output", "text": clip(raw.decode("utf-8", "replace"))})
+                    continue
+                if isinstance(event, dict):
+                    try:
+                        items.extend(adapter.parse(event, parse))
+                    except Exception as exc:  # a parser bug must not kill supervision
+                        items.append({"kind": "warning", "text": f"event parse error: {exc}"})
+            append_progress(job_dir, number, items)
+            return True
+
+        while True:
+            exited = child.poll() is not None
+            got_events = read_new_events()
+            try:
+                size = files["stderr"].stat().st_size
+            except OSError:
+                size = stderr_size
+            got_stderr = size != stderr_size
+            stderr_size = size
+            cpu, count = tree_cpu(child.pid) if not exited else (last_cpu, 0)
+            busy = cpu - last_cpu >= max(0.01, CPU_ACTIVITY_SHARE * poll) or count != procs
+            last_cpu, procs = max(cpu, last_cpu), count
+            tick = time.monotonic()
+            if got_events or got_stderr or busy:
+                last_activity = tick
+                last_activity_kind = "events" if got_events else ("stderr" if got_stderr else "cpu")
+            idle_for = tick - last_activity
+            update(heartbeat_at=iso(), last_activity_at=iso(now() - dt.timedelta(seconds=idle_for)),
+                   last_activity_kind=last_activity_kind, cpu_seconds=round(last_cpu, 1), processes=count,
+                   session_id=parse.session_id or current_turn(job).get("session_id"),
+                   counters=dict(parse.counters), last_step=parse.last_step, todo=parse.todo, model=parse.model)
+            if exited:
+                break
+            if stop_requested["signal"] is not None or stop_path.exists():
+                final_state, reason = "stopped", "stopped by lead agent"
+            elif idle_limit and idle_for >= idle_limit:
+                final_state, reason = "timed_out", f"no output or CPU activity for {human(idle_for)} (idle timeout {human(idle_limit)})"
+            elif max_runtime and tick - started >= max_runtime:
+                final_state, reason = "timed_out", f"max runtime {human(max_runtime)} reached"
+            if final_state:
+                append_progress(job_dir, number, [{"kind": "state", "text": reason}])
+                if adapter.cli == "claude-bg":
+                    # Its daemon may outlive the local watcher process tree.
+                    stop_path.touch(exist_ok=True)
+                    try:
+                        child.wait(timeout=25)
+                    except subprocess.TimeoutExpired:
+                        pass
+                if adapter.cli == "ds":
+                    # OpenCode CLI >=2.2.6 interrupts its session on graceful
+                    # SIGTERM and exits 143. Hard kill is not a session receipt.
+                    provider_stop_confirmed = False
+                    if not IS_WINDOWS and child.poll() is None:
+                        child.terminate()
+                        try:
+                            provider_stop_confirmed = child.wait(timeout=3) == 143
+                        except subprocess.TimeoutExpired:
+                            pass
+                if containment:
+                    containment.close()
+                elif sys.platform.startswith("linux"):
+                    cleanup_verified = cleanup_linux(child)
+                elif child.poll() is None:
+                    kill_tree(child.pid)
+                if cleanup_verified:
+                    child.wait()
+                break
+            time.sleep(poll)
+
+        exit_code = child.returncode
+        if containment:
+            containment.close()
+        elif sys.platform.startswith("linux") and cleanup_verified:
+            cleanup_verified = cleanup_linux(child)
+        elif not IS_WINDOWS:
+            kill_tree(child.pid, grace=2.0)
+        read_new_events(eof=True)
+        final_state, reason = reconcile_background_stop(adapter.cli, parse.outcome, final_state, reason, stop_path.exists())
+        if not final_state:
+            if parse.outcome == "failed" or exit_code != 0:
+                final_state = "failed"
+                reason = parse.error or f"{adapter.binary} exited with code {exit_code}"
+            elif parse.outcome == "success":
+                final_state = "completed"
+                reason = None
+            else:
+                final_state = "unverified"
+                reason = "provider exited without a recognized terminal result; inspect the captured session/log before retrying"
+        if adapter.cli == "ds" and (not provider_stop_confirmed or
+                                    (exit_code != 0 and not (exit_code == 143 and final_state in {"stopped", "timed_out"}))):
+            cleanup_verified = False
+        if not cleanup_verified:
+            final_state = "unverified"
+            reason = "provider cleanup could not be verified; manual inspection required"
+        if adapter.cli == "claude-bg" and stop_path.exists() and parse.outcome != "stopped":
+            cleanup_verified = False
+        if parse.final_text and not (files["result"].exists() and files["result"].stat().st_size):
+            files["result"].write_text(normalize_unicode(parse.final_text.rstrip()) + "\n", encoding="utf-8")
+        extra: dict[str, Any] = {}
+        try:
+            extra = adapter.after_turn(binary, job_dir, current_turn(load_job(job_dir)), parse) or {}
+        except Exception as exc:
+            extra = {"after_turn_error": str(exc)}
+        if final_state == "completed" and parse.outcome == "failed":
+            final_state, reason = "failed", parse.error
+        quota = parse.quota
+        if not quota and final_state == "failed":
+            quota = quota_hint(reason) or quota_hint("\n".join(read_tail(files["stderr"], 20)))
+        if quota:
+            extra["quota"] = quota
+            append_progress(job_dir, number, [{"kind": "warning", "text": "quota exhausted"
+                                               + (f"; resets at {quota['resets_at']}" if quota.get("resets_at") else "")}])
+            try:
+                record_usage(root, last_quota_error={**quota, "at": iso(), "job_id": job_id, "turn": number})
+            except OSError:
+                pass
+        session_id = parse.session_id or current_turn(load_job(job_dir)).get("session_id")
+        # Terminal publication is the last write. Mutators cannot proceed before it,
+        # and stop can hold the change lock while waiting without deadlocking us.
+        job = load_job(job_dir)
+        if int(current_turn(job)["turn"]) != generation:
+            raise RuntimeError("superseded worker turn; refusing to finalize")
+        if session_id:
+            job["session_id"] = session_id
+        current_turn(job).update(state=final_state, reason=reason, exit_code=exit_code,
+                                 finished_at=iso(), session_id=session_id,
+                                 counters=dict(parse.counters), last_step=parse.last_step,
+                                 todo=parse.todo, cleanup_verified=cleanup_verified, **extra)
+        summary = f"turn {number} {final_state}" + (f": {reason}" if reason else "")
+        append_progress(job_dir, number, [{"kind": "state", "text": summary}])
+        save_job(job_dir, job)
+        finalized = True
+        return 0
+    except BaseException as exc:
+        # Even malformed output, logging failures, or an unexpected exception
+        # must not abandon a locally owned process tree. External cancellation
+        # is not established by emergency cleanup.
+        try:
+            emergency_cleanup()
+        finally:
+            try:
+                update(state="unverified", cleanup_verified=False,
+                       reason=normalize_unicode(f"supervision failed: {exc}; inspect the existing session"),
+                       finished_at=iso())
+                finalized = True
+            except BaseException:
+                pass  # No terminal publication: readers will detect orphaning.
+        return 1
+    finally:
+        if not finalized:
+            emergency_cleanup()
 
 # ------------------------------------------------------------------ views
 
@@ -1056,6 +1245,8 @@ def status_view(job_dir: pathlib.Path, job: dict[str, Any], tail: int) -> dict[s
     }
     if state in RUNNING_STATES and idle_limit and idle_for is not None:
         view["idle_timeout_in"] = human(idle_limit - idle_for)
+    if cleanup_unconfirmed(job):
+        view["cleanup_verified"] = False
     if state == "orphaned":
         view["reason"] = "supervisor died without recording an outcome; inspect supervisor.log and the stderr file"
     view["recent"] = [_progress_line(l) for l in read_tail(job_dir / "progress.jsonl", tail)]
@@ -1075,6 +1266,8 @@ def _progress_line(raw: str) -> str:
 
 
 def next_hint(job: dict[str, Any], state: str) -> str:
+    if cleanup_unconfirmed(job):
+        return "provider cleanup unconfirmed; inspect the existing session manually"
     jid = job["job_id"]
     if state in RUNNING_STATES:
         return f"wait {jid} (or follow {jid}); do independent work meanwhile"
@@ -1199,6 +1392,8 @@ class Runtime:
             state = effective_state(job)
             if state in RUNNING_STATES:
                 raise SystemExit(f"job {args.job_id} is still running; wait for it or stop it first")
+            if cleanup_unconfirmed(job):
+                raise SystemExit("previous provider cleanup is unconfirmed; inspect the existing worker manually before continuing")
             session_id = args.session_id or job.get("session_id") or current_turn(job).get("session_id")
             if not session_id:
                 raise SystemExit("no session id was captured for this job; pass --session-id or start a fresh job")
@@ -1301,6 +1496,9 @@ class Runtime:
         with job_change_lock(job_dir):
             job = load_job(job_dir)
             turn = current_turn(job)
+            if cleanup_unconfirmed(job):
+                emit({"job_id": args.job_id, "state": effective_state(job), "note": "provider cleanup unconfirmed; manual inspection required"})
+                return 1
             if effective_state(job) not in RUNNING_STATES:
                 emit({"job_id": args.job_id, "state": effective_state(job), "note": "not running"})
                 return 0
@@ -1377,14 +1575,14 @@ class Runtime:
         cutoff = now() - dt.timedelta(seconds=args.older_than)
         removed, kept_running, freed = [], 0, 0
         for job_dir in root.iterdir():
-            if not (job_dir / "job.json").exists():
+            if job_dir.is_symlink() or (job_dir / "job.json").is_symlink() or not (job_dir / "job.json").is_file():
                 continue
             if args.job and job_dir.name not in args.job:
                 continue
             try:
                 with job_change_lock(job_dir):
                     job = load_job(job_dir)
-                    if effective_state(job) in RUNNING_STATES:
+                    if effective_state(job) in RUNNING_STATES or cleanup_unconfirmed(job):
                         kept_running += 1
                         continue
                     stamp = parse_iso(current_turn(job).get("finished_at")) or parse_iso(job.get("updated_at"))

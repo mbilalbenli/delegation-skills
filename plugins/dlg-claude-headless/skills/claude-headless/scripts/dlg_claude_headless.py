@@ -51,13 +51,6 @@ def refuse_inside_claude() -> None:
                          "third-party lead agents. Claude Code should use its own subagents or sessions.")
 
 
-def scrubbed_argv(argv: list[str]) -> list[str]:
-    unset: list[str] = []
-    for name in SCRUB_ENV:
-        unset += ["-u", name]
-    return ["env", *unset, *argv]
-
-
 def scrubbed_env() -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if k not in SCRUB_ENV}
 
@@ -151,6 +144,9 @@ class ClaudeHeadlessAdapter(core.Adapter):
         options.setdefault("effort", DEFAULT_EFFORT)
         return options
 
+    def child_env(self):
+        return scrubbed_env()
+
     def command(self, binary, options, yolo, session_id, prompt_path, result_path):
         argv = [binary, "-p", "--output-format", "stream-json", "--verbose"]
         if options.get("model"):
@@ -165,7 +161,7 @@ class ClaudeHeadlessAdapter(core.Adapter):
             argv += ["--resume", session_id]
         elif options.get("name"):
             argv += ["--name", f"dlg {options['name']}"]
-        return scrubbed_argv(argv), prompt_path  # prompt on stdin avoids argv size limits
+        return argv, prompt_path  # prompt on stdin avoids argv size limits
 
     def parse(self, event: dict[str, Any], state: core.TurnState) -> list[dict[str, str]]:
         kind, subtype = event.get("type"), event.get("subtype")

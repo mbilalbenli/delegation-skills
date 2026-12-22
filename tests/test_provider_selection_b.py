@@ -72,7 +72,7 @@ class TestSelection(unittest.TestCase):
             a.effort="high"
             opt=self.o.turn_options(a,None)
             self.assertEqual(self.o.command("opencode",opt,False,None,P,R)[0],
-                             ["opencode","run","--format","json","--archived","--model","p/model#high"])
+                             ["opencode","run","--format","json","--standalone","--archived","--model","p/model#high"])
             b=self.parse(self.o,O,"continue","job","--task","verify")
             self.assertEqual(self.o.turn_options(b,opt),opt)
             a.model="p/model#high"

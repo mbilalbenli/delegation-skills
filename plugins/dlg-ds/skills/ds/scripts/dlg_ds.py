@@ -83,7 +83,7 @@ class OpenCodeAdapter(core.Adapter):
         model = options["model"]
         if options["effort"] != PROVIDER_DEFAULT:
             model += "#" + options["effort"]
-        argv = [binary, "run", "--format", "json", "--archived", "--model", model]
+        argv = [binary, "run", "--format", "json", "--standalone", "--archived", "--model", model]
         if options.get("agent"):
             argv += ["--agent", str(options["agent"])]
         if yolo:
