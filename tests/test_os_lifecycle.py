@@ -123,6 +123,20 @@ class NativeLifecycleTests(unittest.TestCase):
                 with patch.dict(os.environ, PATH=os.pathsep.join([str(workspace), ".", str(trusted)])):
                     self.assertEqual(Path(lifecycle_core.native_on_path("codex")), trusted / "codex.exe")
 
+    @unittest.skipIf(os.name == "nt", "Windows CI does not always grant symlink creation")
+    def test_windows_discovery_rejects_symlink_alias_to_cwd(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            workspace, trusted = root / "checkout", root / "trusted"
+            for directory in (workspace, trusted):
+                directory.mkdir()
+                (directory / "codex.exe").touch()
+            alias = root / "alias"
+            alias.symlink_to(workspace, target_is_directory=True)
+            with patch.object(lifecycle_core, "IS_WINDOWS", True), patch.object(Path, "cwd", return_value=alias):
+                with patch.dict(os.environ, PATH=os.pathsep.join([str(workspace), str(trusted)])):
+                    self.assertEqual(Path(lifecycle_core.native_on_path("codex")), trusted / "codex.exe")
+
     def test_background_stopped_event_wins_even_if_watcher_exit_observed_first(self):
         reconcile = lifecycle_core.reconcile_background_stop
         self.assertEqual(reconcile("claude-bg", "stopped", None, None, True)[0], "stopped")

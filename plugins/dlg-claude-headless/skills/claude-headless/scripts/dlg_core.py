@@ -49,7 +49,7 @@ def native_on_path(command: str) -> str | None:
         return shutil.which(command)
     # Python <3.12 may prepend cwd in shutil.which on Windows; never search it.
     suffixes = ("",) if pathlib.Path(command).suffix else (".exe", ".com", ".cmd", ".bat")
-    cwd = pathlib.Path.cwd()
+    cwd = pathlib.Path.cwd().resolve()
     for raw in os.environ.get("PATH", "").split(os.pathsep):
         directory = pathlib.Path(raw.strip('"'))
         if not directory.is_absolute() or directory.resolve() == cwd:
