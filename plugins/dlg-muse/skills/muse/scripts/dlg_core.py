@@ -178,15 +178,27 @@ def clip(text: Any, limit: int = 240) -> str:
     return value if len(value) <= limit else value[: limit - 1] + "…"
 
 
+def retry_state_access(operation):
+    """Windows readers/replace can briefly contend on the same job file."""
+    for attempt in range(8):
+        try:
+            return operation()
+        except PermissionError as exc:
+            if (not IS_WINDOWS or attempt == 7 or
+                getattr(exc, "winerror", None) not in {None, 5, 32, 33}):
+                raise
+            time.sleep(.01 * (attempt + 1))
+
+
 def atomic_write_json(path: pathlib.Path, data: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    retry_state_access(lambda: os.replace(tmp, path))
 
 
 def read_json(path: pathlib.Path) -> dict[str, Any]:
-    return json.loads(path.read_text(encoding="utf-8"))
+    return json.loads(retry_state_access(lambda: path.read_text(encoding="utf-8")))
 
 
 def configure_console() -> None:

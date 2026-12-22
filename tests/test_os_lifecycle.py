@@ -8,7 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "plugins/dlg-ds/skills/ds/scripts/dlg_ds.py"
@@ -136,6 +136,25 @@ class NativeLifecycleTests(unittest.TestCase):
             with patch.object(lifecycle_core, "IS_WINDOWS", True), patch.object(Path, "cwd", return_value=alias):
                 with patch.dict(os.environ, PATH=os.pathsep.join([str(workspace), str(trusted)])):
                     self.assertEqual(Path(lifecycle_core.native_on_path("codex")), trusted / "codex.exe")
+
+    def test_windows_state_sharing_violations_retry_but_end_bounded(self):
+        with tempfile.TemporaryDirectory() as temp:
+            file = Path(temp) / "job.json"
+            read_text, replace = Path.read_text, os.replace
+            read = Mock(side_effect=[PermissionError("busy"), '{"ok": true}'])
+            write = Mock(side_effect=[PermissionError("busy"), None])
+            with patch.object(lifecycle_core, "IS_WINDOWS", True):
+                with patch.object(Path, "read_text", read):
+                    self.assertEqual(lifecycle_core.read_json(file), {"ok": True})
+                with patch.object(os, "replace", write):
+                    lifecycle_core.atomic_write_json(file, {"ok": True})
+                blocked = Mock(side_effect=PermissionError("busy indefinitely"))
+                with patch.object(lifecycle_core.time, "sleep"), self.assertRaises(PermissionError):
+                    lifecycle_core.retry_state_access(blocked)
+                self.assertEqual(blocked.call_count, 8)
+            self.assertEqual((read.call_count, write.call_count), (2, 2))
+            self.assertIs(Path.read_text, read_text)
+            self.assertIs(os.replace, replace)
 
     def test_background_stopped_event_wins_even_if_watcher_exit_observed_first(self):
         reconcile = lifecycle_core.reconcile_background_stop
