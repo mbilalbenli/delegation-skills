@@ -1,0 +1,6 @@
+interface:
+  display_name: "dlg:ds"
+  short_description: "Delegate bounded work to a monitored worker."
+  default_prompt: "Delegate authorized bounded work after confirming the model selection; monitor and verify it."
+policy:
+  allow_implicit_invocation: false

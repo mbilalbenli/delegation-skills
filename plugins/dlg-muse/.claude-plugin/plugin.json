@@ -1,0 +1,10 @@
+{
+  "name": "dlg-muse",
+  "version": "2.0.0",
+  "description": "Delegate bounded work to Muse Code and monitor the same session.",
+  "author": {
+    "name": "Muhammed Bilal Benli"
+  },
+  "repository": "https://github.com/mbilalbenli/delegation-skills",
+  "skills": "./skills/"
+}

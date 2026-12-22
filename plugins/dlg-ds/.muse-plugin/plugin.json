@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "name": "dlg-ds",
+  "displayName": "DLG · DeepSeek / OpenCode",
+  "version": "2.0.0",
+  "description": "Delegate bounded work through OpenCode and monitor the same session.",
+  "compat": {
+    "source": "native",
+    "manifestDir": ".muse-plugin"
+  },
+  "capabilities": {
+    "skills": [
+      {
+        "id": "ds",
+        "path": "skills/ds/SKILL.md"
+      }
+    ],
+    "commands": [],
+    "hooks": [],
+    "mcpServers": [],
+    "reminders": []
+  }
+}

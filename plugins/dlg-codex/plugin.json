@@ -1,0 +1,6 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "dlg-codex",
+  "version": "2.0.0",
+  "description": "Delegate bounded work to Codex CLI and monitor the same session."
+}

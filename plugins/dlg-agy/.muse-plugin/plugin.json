@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "name": "dlg-agy",
+  "displayName": "DLG · Antigravity",
+  "version": "2.0.0",
+  "description": "Delegate bounded work to Antigravity CLI and monitor the same session.",
+  "compat": {
+    "source": "native",
+    "manifestDir": ".muse-plugin"
+  },
+  "capabilities": {
+    "skills": [
+      {
+        "id": "agy",
+        "path": "skills/agy/SKILL.md"
+      }
+    ],
+    "commands": [],
+    "hooks": [],
+    "mcpServers": [],
+    "reminders": []
+  }
+}

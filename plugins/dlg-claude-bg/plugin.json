@@ -1,0 +1,6 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "dlg-claude-bg",
+  "version": "2.0.0",
+  "description": "Delegate bounded background work to Claude Code and monitor the same session."
+}

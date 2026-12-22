@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "name": "dlg-claude-bg",
+  "displayName": "DLG · Claude Code Background",
+  "version": "2.0.0",
+  "description": "Delegate bounded background work to Claude Code and monitor the same session.",
+  "compat": {
+    "source": "native",
+    "manifestDir": ".muse-plugin"
+  },
+  "capabilities": {
+    "skills": [
+      {
+        "id": "claude-bg",
+        "path": "skills/claude-bg/SKILL.md"
+      }
+    ],
+    "commands": [],
+    "hooks": [],
+    "mcpServers": [],
+    "reminders": []
+  }
+}

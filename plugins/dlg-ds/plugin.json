@@ -1,0 +1,6 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "dlg-ds",
+  "version": "2.0.0",
+  "description": "Delegate bounded work through OpenCode and monitor the same session."
+}

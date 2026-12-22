@@ -1,0 +1,24 @@
+import json,unittest,re,tempfile,sys
+from pathlib import Path
+ROOT=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT/'scripts'))
+from build_manifests import PROVIDERS,VERSION
+from install_skill import install
+class ReleaseCatalogTests(unittest.TestCase):
+ def test_marketplaces(self):
+  codex=json.loads((ROOT/'.agents/plugins/marketplace.json').read_text()); claude=json.loads((ROOT/'.claude-plugin/marketplace.json').read_text())
+  names={'dlg-'+s for s in PROVIDERS};self.assertEqual({p['name'] for p in codex['plugins']},names);self.assertEqual({p['name'] for p in claude['plugins']},names-{'dlg-claude-headless','dlg-claude-bg'})
+ def test_standalone_provider_layout(self):
+  for skill in PROVIDERS:
+   with self.subTest(skill=skill):
+    folder=ROOT/'plugins'/('dlg-'+skill);self.assertEqual([p.name for p in (folder/'skills').iterdir() if p.is_dir()],[skill]);self.assertTrue((folder/'skills'/skill/'SKILL.md').exists());self.assertTrue((folder/'skills'/skill/'scripts/dlg_core.py').exists());self.assertEqual(json.loads((folder/'.codex-plugin/plugin.json').read_text())['version'],VERSION);self.assertEqual(json.loads((folder/'.muse-plugin/plugin.json').read_text())['capabilities']['skills'][0]['id'],skill)
+ def test_install_isolated_and_no_overwrite(self):
+  with tempfile.TemporaryDirectory() as td:
+   for skill in PROVIDERS:
+    target=install(skill,td); self.assertTrue((target/'SKILL.md').is_file()); self.assertTrue((target/'scripts/dlg_core.py').is_file());
+    with self.assertRaises(FileExistsError): install(skill,td)
+ def test_no_board_or_private_repo_metadata(self):
+  self.assertFalse((ROOT/'plugins/dlg-board').exists()); self.assertFalse(any(p.is_symlink() for p in (ROOT/'plugins').rglob('*')))
+  for p in (ROOT/'plugins').rglob('*.json'):
+   self.assertNotIn('MBBe-Software/agent-skills',p.read_text())
+if __name__=='__main__': unittest.main()

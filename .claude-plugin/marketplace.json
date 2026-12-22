@@ -1,0 +1,36 @@
+{
+  "name": "delegation-skills",
+  "owner": {
+    "name": "Muhammed Bilal Benli"
+  },
+  "metadata": {
+    "description": "Independent monitored delegation skills",
+    "version": "2.0.0"
+  },
+  "plugins": [
+    {
+      "name": "dlg-agy",
+      "source": "./plugins/dlg-agy",
+      "description": "Delegate bounded work to Antigravity CLI and monitor the same session.",
+      "version": "2.0.0"
+    },
+    {
+      "name": "dlg-muse",
+      "source": "./plugins/dlg-muse",
+      "description": "Delegate bounded work to Muse Code and monitor the same session.",
+      "version": "2.0.0"
+    },
+    {
+      "name": "dlg-codex",
+      "source": "./plugins/dlg-codex",
+      "description": "Delegate bounded work to Codex CLI and monitor the same session.",
+      "version": "2.0.0"
+    },
+    {
+      "name": "dlg-ds",
+      "source": "./plugins/dlg-ds",
+      "description": "Delegate bounded work through OpenCode and monitor the same session.",
+      "version": "2.0.0"
+    }
+  ]
+}

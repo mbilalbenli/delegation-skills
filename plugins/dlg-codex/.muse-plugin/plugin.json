@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "name": "dlg-codex",
+  "displayName": "DLG · Codex CLI",
+  "version": "2.0.0",
+  "description": "Delegate bounded work to Codex CLI and monitor the same session.",
+  "compat": {
+    "source": "native",
+    "manifestDir": ".muse-plugin"
+  },
+  "capabilities": {
+    "skills": [
+      {
+        "id": "codex",
+        "path": "skills/codex/SKILL.md"
+      }
+    ],
+    "commands": [],
+    "hooks": [],
+    "mcpServers": [],
+    "reminders": []
+  }
+}

@@ -1,0 +1,7 @@
+interface:
+  display_name: "dlg:agy"
+  short_description: "Delegate bounded work to Antigravity CLI"
+  default_prompt: "Use dlg:agy to select a model, delegate a bounded task, and verify its result."
+
+policy:
+  allow_implicit_invocation: true

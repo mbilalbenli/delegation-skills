@@ -1,0 +1,7 @@
+interface:
+  display_name: "dlg:claude-headless"
+  short_description: "Delegate bounded work to supervised Claude Code headless workers."
+  default_prompt: "Delegate an appropriate bounded task to a Claude Code headless worker, follow it, and continue from its result."
+
+policy:
+  allow_implicit_invocation: true

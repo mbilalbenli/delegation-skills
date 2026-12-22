@@ -1,0 +1,23 @@
+{
+  "name": "dlg-codex",
+  "version": "2.0.0",
+  "description": "Delegate bounded work to Codex CLI and monitor the same session.",
+  "author": {
+    "name": "Muhammed Bilal Benli"
+  },
+  "repository": "https://github.com/mbilalbenli/delegation-skills",
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "DLG · Codex CLI",
+    "shortDescription": "Delegate bounded work to Codex CLI and monitor the same session.",
+    "developerName": "Muhammed Bilal Benli",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Read",
+      "Write"
+    ],
+    "defaultPrompt": [
+      "Use dlg:codex to delegate a bounded task. Ask me which model to use if I have not specified one."
+    ]
+  }
+}

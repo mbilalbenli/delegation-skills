@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "name": "dlg-claude-headless",
+  "displayName": "DLG · Claude Code Headless",
+  "version": "2.0.0",
+  "description": "Delegate bounded noninteractive work to Claude Code and monitor the same session.",
+  "compat": {
+    "source": "native",
+    "manifestDir": ".muse-plugin"
+  },
+  "capabilities": {
+    "skills": [
+      {
+        "id": "claude-headless",
+        "path": "skills/claude-headless/SKILL.md"
+      }
+    ],
+    "commands": [],
+    "hooks": [],
+    "mcpServers": [],
+    "reminders": []
+  }
+}

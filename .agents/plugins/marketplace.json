@@ -1,0 +1,80 @@
+{
+  "name": "delegation-skills",
+  "interface": {
+    "displayName": "Delegation Skills"
+  },
+  "plugins": [
+    {
+      "name": "dlg-agy",
+      "source": {
+        "source": "local",
+        "path": "./plugins/dlg-agy"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "category": "Developer Tools"
+    },
+    {
+      "name": "dlg-muse",
+      "source": {
+        "source": "local",
+        "path": "./plugins/dlg-muse"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "category": "Developer Tools"
+    },
+    {
+      "name": "dlg-codex",
+      "source": {
+        "source": "local",
+        "path": "./plugins/dlg-codex"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "category": "Developer Tools"
+    },
+    {
+      "name": "dlg-ds",
+      "source": {
+        "source": "local",
+        "path": "./plugins/dlg-ds"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "category": "Developer Tools"
+    },
+    {
+      "name": "dlg-claude-headless",
+      "source": {
+        "source": "local",
+        "path": "./plugins/dlg-claude-headless"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "category": "Developer Tools"
+    },
+    {
+      "name": "dlg-claude-bg",
+      "source": {
+        "source": "local",
+        "path": "./plugins/dlg-claude-bg"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}
