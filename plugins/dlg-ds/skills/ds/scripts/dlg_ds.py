@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from urllib.parse import quote
 import pathlib
 import subprocess
 import sys
@@ -38,8 +39,8 @@ class OpenCodeAdapter(core.Adapter):
         self._common(parser, fresh=False)
 
     def models(self, binary: str, cwd: str | None = None) -> list[dict[str, Any]]:
-        proc = subprocess.run([binary, "api", "GET", "/api/model"], cwd=cwd,
-                              capture_output=True, text=True, check=True, timeout=30)
+        proc = subprocess.run(core.provider_argv([binary, "api", "GET", "/api/model"]), cwd=cwd,
+                              capture_output=True, text=True, encoding="utf-8", check=True, timeout=30)
         data = json.loads(proc.stdout).get("data")
         if not isinstance(data, list):
             raise ValueError("OpenCode did not return a model catalog; use a supported OpenCode 2.x")
@@ -88,14 +89,29 @@ class OpenCodeAdapter(core.Adapter):
         if yolo:
             argv.append("--auto")
         if session_id:
+            try:
+                proc = subprocess.run(
+                    core.provider_argv([binary, "api", "GET", "/api/session/" + quote(session_id, safe="")]),
+                    capture_output=True, text=True, encoding="utf-8", check=True, timeout=30,
+                )
+                data = json.loads(proc.stdout)
+                row = data.get("data", data)
+                if row.get("id") != session_id or not isinstance(row.get("directory"), str) or (
+                    pathlib.Path(row["directory"]).resolve() != pathlib.Path.cwd().resolve()
+                ):
+                    raise ValueError("session identity or workspace does not match")
+            except (OSError, subprocess.SubprocessError, ValueError, AttributeError) as exc:
+                raise ValueError(f"Cannot verify the recorded OpenCode session before resuming: {exc}") from None
             argv += ["--session", session_id]
         return argv, prompt_path
 
     def parse(self, event: dict[str, Any], state: core.TurnState) -> list[dict[str, str]]:
         kind = event.get("type")
         part = event.get("part") if isinstance(event.get("part"), dict) else {}
+        session_id = event.get("sessionID")
+        if session_id and state.session_id and session_id != state.session_id:
+            return []  # subordinate session updates are not this turn's reply
         if kind == "step_start":
-            session_id = event.get("sessionID")
             if session_id and not state.session_id:
                 state.session_id = session_id
                 return [{"kind": "session", "text": f"session {session_id}"}]
@@ -104,7 +120,16 @@ class OpenCodeAdapter(core.Adapter):
             text = part.get("text")
             if text:
                 state.counters["messages"] += 1
-                state.final_text = text
+                message = part.get("messageID")
+                part_id = part.get("id")
+                if isinstance(message, str) and isinstance(part_id, str):
+                    messages = getattr(state, "opencode_messages", {})
+                    parts = messages.setdefault(message, {})
+                    parts[part_id] = parts.get(part_id, "") + text
+                    state.opencode_messages = messages
+                    state.final_text = "".join(next(reversed(messages.values())).values())
+                else:
+                    state.final_text = text
                 state.last_step = "message"
                 return [{"kind": "message", "text": core.clip(text, 200)}]
             return []

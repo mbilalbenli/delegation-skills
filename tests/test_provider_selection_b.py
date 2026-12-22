@@ -71,13 +71,23 @@ class TestSelection(unittest.TestCase):
                 self.o.turn_options(a,None)
             a.effort="high"
             opt=self.o.turn_options(a,None)
-            self.assertEqual(self.o.command("opencode",opt,False,"sid",P,R)[0],
-                             ["opencode","run","--format","json","--archived","--model","p/model#high","--session","sid"])
+            self.assertEqual(self.o.command("opencode",opt,False,None,P,R)[0],
+                             ["opencode","run","--format","json","--archived","--model","p/model#high"])
             b=self.parse(self.o,O,"continue","job","--task","verify")
             self.assertEqual(self.o.turn_options(b,opt),opt)
             a.model="p/model#high"
             with self.assertRaisesRegex(SystemExit,"no #variant"):
                 self.o.turn_options(a,None)
+
+    def test_opencode_missing_or_wrong_workspace_never_runs(self):
+        options = {"model": "p/model", "effort": "medium"}
+        for response in ({"id": "other", "directory": str(Path.cwd())},
+                         {"id": "sid", "directory": str(Path.cwd() / "different")}):
+            with patch.object(O.subprocess, "run", return_value=subprocess.CompletedProcess(
+                [], 0, stdout=json.dumps(response)
+            )) as command, self.assertRaisesRegex(ValueError, "Cannot verify"):
+                self.o.command("opencode", options, False, "sid", P, R)
+            self.assertEqual(command.call_args.args[0], ["opencode", "api", "GET", "/api/session/sid"])
 
     def test_opencode_medium_and_explicit_provider_default(self):
         a=self.parse(self.o,O,"start","--task","verify","--model","p/model")
@@ -120,7 +130,9 @@ class TestLifecycle(unittest.TestCase):
             "    r={'data':[{'model':'catalog-codex','supportedReasoningEfforts':[{'reasoningEffort':'medium'}]}]} if m=='model/list' else {}\n"
             "    out({'jsonrpc':'2.0','id':i,'result':r})\n"
             "elif a[0]=='api':\n"
+            "  if a[2]=='/api/session/fake-ds-thread': out({'id':'fake-ds-thread','directory':str(pathlib.Path.cwd())}); sys.exit(0)\n"
             "  assert a[1:]==['GET','/api/model']\n"
+
             "  out({'data':[{'providerID':'example','id':'ds','enabled':True,'variants':[{'id':'medium'}]}]})\n"
             "elif a[0]=='exec':\n"
             "  assert a[a.index('-m')+1]=='catalog-codex' and a[a.index('--sandbox')+1]=='workspace-write'\n"
@@ -144,8 +156,8 @@ class TestLifecycle(unittest.TestCase):
         )
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
-            binary = tmp / "fake-cli"
-            binary.write_text(fake)
+            binary = tmp / "fake cli ç.py"
+            binary.write_text(fake, encoding="utf-8")
             binary.chmod(0o700)
             for key, model in [("codex","catalog-codex"), ("ds","example/ds")]:
                 with self.subTest(key=key):

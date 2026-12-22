@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "name": "dlg-claude-headless",
   "displayName": "DLG · Claude Code Headless",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Delegate bounded noninteractive work to Claude Code and monitor the same session.",
   "compat": {
     "source": "native",

@@ -135,6 +135,9 @@ class ClaudeBgAdapter(core.Adapter):
             return [{"kind": "state", "text": state.last_step}]
         if kind == "tick":
             return []
+        if kind == "stopped":
+            state.outcome = "stopped"
+            return [{"kind": "state", "text": event.get("text") or "stop confirmed"}]
         if kind == "needs_input":
             state.outcome = "success"
             state.final_text = event.get("text")
@@ -170,7 +173,7 @@ class ClaudeBgAdapter(core.Adapter):
         report["workspace"] = str(workspace)
         report["workspace_trusted"] = trusted(workspace)
         try:
-            proc = subprocess.run([binary, "agents", "--json"], text=True, capture_output=True, timeout=60)
+            proc = subprocess.run(core.provider_argv([binary, "agents", "--json"]), text=True, encoding="utf-8", capture_output=True, timeout=60)
             report["agents_json"] = proc.returncode == 0
             if proc.returncode != 0:
                 report["agents_error"] = (proc.stderr or proc.stdout).strip()[:300]
@@ -190,14 +193,15 @@ def cmd_track(runtime: core.Runtime, argv: list[str]) -> int:
     args.max_runtime, args.yolo, args.track = None, None, True
     root = runtime.root(args)
     job_dir = core.job_path(root, args.job_id)
-    job = core.load_job(job_dir)
-    if core.effective_state(job) in core.RUNNING_STATES:
-        raise SystemExit(f"job {args.job_id} is already being followed; use wait/follow/status")
-    session_id = job.get("session_id") or core.current_turn(job).get("session_id")
-    if not session_id:
-        raise SystemExit("no session id was captured for this job")
-    core.emit(runtime._launch_turn(root, job_dir, job, args, "(track: no prompt sent)\n", "track", session_id))
-    return 0
+    with core.job_change_lock(job_dir):
+        job = core.load_job(job_dir)
+        if core.effective_state(job) in core.RUNNING_STATES:
+            raise SystemExit(f"job {args.job_id} is already being followed; use wait/follow/status")
+        session_id = job.get("session_id") or core.current_turn(job).get("session_id")
+        if not session_id:
+            raise SystemExit("no session id was captured for this job")
+        core.emit(runtime._launch_turn(root, job_dir, job, args, "(track: no prompt sent)\n", "track", session_id))
+        return 0
 
 
 def cmd_sessions(binary: str | None, argv: list[str]) -> int:
@@ -211,13 +215,13 @@ def cmd_sessions(binary: str | None, argv: list[str]) -> int:
     if not binary:
         raise SystemExit("claude executable not found on PATH (or set DLG_CLAUDE_BIN)")
     if args.logs:
-        proc = subprocess.run([binary, "logs", args.logs], text=True, capture_output=True, timeout=60)
+        proc = subprocess.run(core.provider_argv([binary, "logs", args.logs]), text=True, encoding="utf-8", capture_output=True, timeout=60)
         lines = [l.rstrip() for l in ANSI.sub("", proc.stdout or proc.stderr).splitlines() if l.strip()]
         print("\n".join(lines[-args.lines:]))
         return proc.returncode
     workspace = str(pathlib.Path(args.workspace or os.getcwd()).expanduser().resolve())
     argv = [binary, "agents", "--json", "--cwd", workspace] + (["--all"] if args.all else [])
-    proc = subprocess.run(argv, text=True, capture_output=True, timeout=60)
+    proc = subprocess.run(core.provider_argv(argv), text=True, encoding="utf-8", capture_output=True, timeout=60)
     if proc.returncode != 0:
         raise SystemExit((proc.stderr or proc.stdout).strip()[:400])
     rows = json.loads(proc.stdout or "[]")

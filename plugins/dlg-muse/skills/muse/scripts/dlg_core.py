@@ -16,6 +16,7 @@ turns are recorded on the turn and in the shared usage cache.
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import datetime as dt
 import json
 import os
@@ -27,9 +28,83 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from typing import Any, Callable, Iterable
+
+IS_WINDOWS = os.name == "nt"
+if IS_WINDOWS:
+    import dlg_windows
+
+DETACH_OPTIONS = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW}
+                  if IS_WINDOWS else {"start_new_session": True})
+
+
+PINNED_PROVIDER: tuple[str, list[str]] | None = None
+
+
+def native_on_path(command: str) -> str | None:
+    if not IS_WINDOWS:
+        return shutil.which(command)
+    # Python <3.12 may prepend cwd in shutil.which on Windows; never search it.
+    suffixes = ("",) if pathlib.Path(command).suffix else (".exe", ".com", ".cmd", ".bat")
+    cwd = pathlib.Path.cwd()
+    for raw in os.environ.get("PATH", "").split(os.pathsep):
+        directory = pathlib.Path(raw.strip('"'))
+        if not directory.is_absolute() or directory.resolve() == cwd:
+            continue
+        for suffix in suffixes:
+            candidate = directory / (command + suffix)
+            if candidate.is_file():
+                return str(candidate)
+    return None
+
+
+def native_codex_command(shim: pathlib.Path) -> list[str] | None:
+    """Resolve the official npm Codex entrypoint without executing its batch shim."""
+    if shim.name.lower() != "codex.cmd":
+        return None
+    package = shim.parent / "node_modules" / "@openai" / "codex"
+    try:
+        meta = json.loads((package / "package.json").read_text(encoding="utf-8"))
+        if meta.get("name") != "@openai/codex" or (meta.get("bin") or {}).get("codex") not in {
+            "bin/codex.js", "./bin/codex.js",
+        }:
+            return None
+    except (OSError, ValueError, AttributeError):
+        return None
+    entry = package / "bin" / "codex.js"
+    node_value = str(shim.parent / "node.exe") if (shim.parent / "node.exe").is_file() else native_on_path("node.exe")
+    if not node_value or not entry.is_file():
+        return None
+    return [str(pathlib.Path(node_value).resolve()), str(entry.resolve())]
+
+
+def provider_argv(argv: list[str]) -> list[str]:
+    """Use direct argv, never a shell that could interpret a task or model as code."""
+    path = pathlib.Path(argv[0])
+    suffix = path.suffix.lower()
+    if PINNED_PROVIDER and argv[0] == PINNED_PROVIDER[0]:
+        argv = [*PINNED_PROVIDER[1], *argv[1:]]
+    elif IS_WINDOWS and suffix in {".cmd", ".bat", ".ps1"}:
+        command = native_codex_command(path)
+        if not command:
+            raise OSError("Use the provider's native .exe via its DLG_*_BIN setting, not a shell shim.")
+        argv = [*command, *argv[1:]]
+    elif suffix == ".py":
+        argv = [sys.executable, *argv]
+    if IS_WINDOWS and len(subprocess.list2cmdline(argv).encode("utf-16-le")) // 2 >= 32767:
+        raise OSError("Provider command exceeds the Windows argv limit; shorten the task and move context into a workspace file.")
+    return argv
+
+
+def register_stop_signals(handler):
+    for name in ("SIGTERM", "SIGINT", "SIGHUP"):
+        value = getattr(signal, name, None)
+        if value is not None:
+            signal.signal(value, handler)
+
 
 SCHEMA_VERSION = 1
 DEFAULT_IDLE_TIMEOUT = "30m"
@@ -37,7 +112,7 @@ DEFAULT_WAIT = "9m"
 DEFAULT_PRUNE_AGE = "14d"
 CPU_ACTIVITY_SHARE = 0.05  # >=5% of one core during a poll interval counts as work
 RUNNING_STATES = {"starting", "running"}
-TERMINAL_STATES = {"completed", "failed", "timed_out", "stopped", "orphaned"}
+TERMINAL_STATES = {"completed", "failed", "timed_out", "stopped", "orphaned", "unverified"}
 
 WORKER_CONTRACT = """You are an external {label} worker delegated one bounded task by a lead agent.
 Carry the task through to its stated done condition instead of only describing what could be done. Infer routine details from the repository and its instructions (AGENTS.md, CLAUDE.md, project rules); explicit task instructions take precedence. Make the authorized changes and run checks proportionate to them.
@@ -114,13 +189,22 @@ def read_json(path: pathlib.Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def configure_console() -> None:
+    # Keep a Windows redirected pipe parseable with non-ASCII task and paths.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="backslashreplace")
+
+
 def emit(data: Any) -> None:
-    print(json.dumps(data, indent=2, ensure_ascii=False, default=str))
+    print(json.dumps(data, indent=2, ensure_ascii=True, default=str))
 
 
 def pid_alive(pid: int | None) -> bool:
     if not pid or pid <= 0:
         return False
+    if IS_WINDOWS:
+        return dlg_windows.pid_alive(pid)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -128,6 +212,49 @@ def pid_alive(pid: int | None) -> bool:
     except PermissionError:
         return True
     return True
+
+
+def process_identity(pid: int | None) -> str | None:
+    if not pid or not pid_alive(pid):
+        return None
+    if IS_WINDOWS:
+        return dlg_windows.identity(pid)
+    try:
+        raw = pathlib.Path(f"/proc/{pid}/stat").read_text()
+        return raw[raw.rfind(")") + 2:].split()[19]  # Linux process start ticks
+    except (OSError, IndexError):
+        try:
+            proc = subprocess.run(["ps", "-p", str(pid), "-o", "lstart="], capture_output=True,
+                                  text=True, timeout=2, check=False, env={**os.environ, "LC_ALL": "C"})
+            return proc.stdout.strip() or None
+        except (OSError, subprocess.SubprocessError):
+            return None
+
+
+@contextmanager
+def job_change_lock(job_dir: pathlib.Path):
+    """Kernel-owned locks release automatically on crashes; never delete the lock file."""
+    lock_dir = job_dir.parent / ".locks"
+    lock_dir.mkdir(exist_ok=True, mode=0o700)
+    with (lock_dir / (job_dir.name + ".lock")).open("a+b") as lock:
+        lock.seek(0)
+        try:
+            if IS_WINDOWS:
+                import msvcrt
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise SystemExit("another stop or continue operation owns this job; check status and retry") from None
+        try:
+            yield
+        finally:
+            lock.seek(0)
+            if IS_WINDOWS:
+                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(lock, fcntl.LOCK_UN)
 
 
 def read_tail(path: pathlib.Path, lines: int, max_bytes: int = 262_144) -> list[str]:
@@ -180,6 +307,8 @@ def _parse_ps_time(value: str) -> float:
 
 def process_table() -> dict[int, tuple[int, int, float]]:
     """pid -> (ppid, pgid, cpu seconds incl. reaped children)."""
+    if IS_WINDOWS:
+        return dlg_windows.process_table()
     table: dict[int, tuple[int, int, float]] = {}
     proc = pathlib.Path("/proc")
     if (proc / "self" / "stat").exists():
@@ -240,6 +369,14 @@ def tree_cpu(root_pid: int) -> tuple[float, int]:
 
 def kill_tree(root_pid: int, grace: float = 5.0) -> None:
     """SIGTERM then SIGKILL the process group and stray descendants of root_pid."""
+    if IS_WINDOWS:
+        if not pid_alive(root_pid):
+            return
+        tool = pathlib.Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "taskkill.exe"
+        subprocess.run([str(tool), "/PID", str(root_pid), "/T", "/F"], stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=max(5, grace),
+                       **DETACH_OPTIONS)
+        return
     for sig in (signal.SIGTERM, signal.SIGKILL):
         targets = process_tree(root_pid)
         try:
@@ -295,7 +432,22 @@ class Adapter:
         return f"DLG_{self.cli.upper()}_BIN"
 
     def find_binary(self) -> str | None:
-        return os.environ.get(self.bin_env) or shutil.which(self.binary)
+        override = os.environ.get(self.bin_env)
+        value = override or native_on_path(self.binary)
+        if not value:
+            return None
+        candidate = pathlib.Path(value).expanduser()
+        if override and not candidate.is_absolute():
+            # The supervisor and lead may have different current directories.
+            return None
+        candidate = candidate.resolve()
+        if not candidate.is_file() or candidate.suffix.lower() != ".py" and not os.access(candidate, os.X_OK):
+            return None
+        if IS_WINDOWS and candidate.suffix.lower() not in {".exe", ".com", ".py"} and not (
+            self.binary == "codex" and native_codex_command(candidate)
+        ):
+            return None
+        return str(candidate)
 
     def add_start_args(self, parser: argparse.ArgumentParser) -> None:
         pass
@@ -327,7 +479,7 @@ class Adapter:
 
     def doctor(self, binary: str) -> dict[str, Any]:
         try:
-            proc = subprocess.run([binary, "--version"], text=True, capture_output=True, timeout=20)
+            proc = subprocess.run(provider_argv([binary, "--version"]), text=True, encoding="utf-8", errors="replace", capture_output=True, timeout=20)
             return {"version": (proc.stdout or proc.stderr).strip()[:400], "version_exit_code": proc.returncode}
         except (OSError, subprocess.SubprocessError) as exc:
             return {"version_error": str(exc)}
@@ -418,8 +570,14 @@ class JsonRpcStdio:
     """Minimal newline-delimited JSON-RPC client for `codex app-server` / `muse serve`."""
 
     def __init__(self, argv: list[str], cwd: str | None = None):
-        self.proc = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     stderr=subprocess.DEVNULL, text=True, start_new_session=True)
+        options = dict(cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                       text=True, encoding="utf-8", **DETACH_OPTIONS)
+        argv = provider_argv(argv)
+        self.containment = None
+        if IS_WINDOWS:
+            self.proc, self.containment = dlg_windows.gated_popen(argv, **options)
+        else:
+            self.proc = subprocess.Popen(argv, **options)
         self.inbox: queue.Queue = queue.Queue()
         self.notifications: list[dict[str, Any]] = []
         self.next_id = 0
@@ -485,8 +643,14 @@ class JsonRpcStdio:
         try:
             self.proc.wait(timeout=3)
         except subprocess.TimeoutExpired:
-            kill_tree(self.proc.pid, grace=2.0)
+            if self.containment:
+                self.containment.close()
+            else:
+                kill_tree(self.proc.pid, grace=2.0)
             self.proc.wait()
+        finally:
+            if self.containment:
+                self.containment.close()
 
     def __enter__(self) -> "JsonRpcStdio":
         return self
@@ -501,6 +665,8 @@ def state_home() -> pathlib.Path:
     explicit = os.environ.get("DLG_STATE_HOME")
     if explicit:
         return pathlib.Path(explicit).expanduser()
+    if IS_WINDOWS:
+        return pathlib.Path(os.environ.get("LOCALAPPDATA") or pathlib.Path.home()) / "dlg-v2"
     xdg = os.environ.get("XDG_STATE_HOME")
     return pathlib.Path(xdg).expanduser() / "dlg-v2" if xdg else pathlib.Path.home() / ".local" / "state" / "dlg-v2"
 
@@ -518,7 +684,9 @@ def resolve_root(adapter: Adapter, explicit: str | None) -> pathlib.Path:
             return root.resolve()
     except OSError:
         pass
-    fallback = pathlib.Path(os.environ.get("TMPDIR") or "/tmp") / f"dlg-state-{os.getuid()}" / adapter.cli
+    if IS_WINDOWS:
+        raise OSError(f"Cannot write {root}; set a private DLG_STATE_HOME or --state-dir.")
+    fallback = pathlib.Path(tempfile.gettempdir()) / f"dlg-state-{os.getuid()}" / adapter.cli
     print(f"{adapter.skill}: warning: {root} is not writable; using {fallback}", file=sys.stderr)
     fallback.mkdir(parents=True, exist_ok=True)
     return fallback.resolve()
@@ -561,11 +729,17 @@ def current_turn(job: dict[str, Any]) -> dict[str, Any]:
     return job["turns"][-1]
 
 
+def supervisor_matches(turn: dict[str, Any], *, legacy: bool = False) -> bool:
+    pid = turn.get("supervisor_pid")
+    identity = turn.get("supervisor_identity")
+    return bool(pid and (process_identity(pid) == identity if identity else legacy and pid_alive(pid)))
+
+
 def effective_state(job: dict[str, Any]) -> str:
     """Turn state with orphan detection for a dead supervisor."""
     turn = current_turn(job)
     state = turn.get("state", "starting")
-    if state in RUNNING_STATES and not pid_alive(turn.get("supervisor_pid")):
+    if state in RUNNING_STATES and not supervisor_matches(turn, legacy=True):
         started = parse_iso(turn.get("started_at"))
         if not started or (now() - started).total_seconds() > 10:
             return "orphaned"
@@ -589,58 +763,97 @@ def task_text(args: argparse.Namespace) -> str:
 
 # --------------------------------------------------------------- supervisor
 
-def spawn_supervisor(adapter_script: pathlib.Path, root: pathlib.Path, job_id: str, workspace: str) -> int:
+def spawn_supervisor(adapter_script: pathlib.Path, root: pathlib.Path, job_id: str, workspace: str, generation: int) -> int:
     log = open(root / job_id / "supervisor.log", "ab", buffering=0)
     try:
         proc = subprocess.Popen(
-            [sys.executable, str(adapter_script), "--state-dir", str(root), "_supervise", job_id],
+            [sys.executable, str(adapter_script), "--state-dir", str(root), "_supervise", job_id, str(generation)],
             cwd=workspace, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-            start_new_session=True, close_fds=True,
+            close_fds=True, **DETACH_OPTIONS,
         )
     finally:
         log.close()
     return proc.pid
 
 
-def supervise(adapter: Adapter, root: pathlib.Path, job_id: str) -> int:
+def reconcile_background_stop(cli, outcome, state, reason, marker):
+    """Resolve daemon stop independently of the watcher exit vs. marker poll ordering."""
+    if cli != "claude-bg":
+        return state, reason
+    if outcome == "stopped" and state != "timed_out":
+        return "stopped", "Claude daemon confirmed the stop"
+    if outcome != "stopped" and (state in {"timed_out", "stopped"} or marker):
+        return "unverified", "Claude daemon stop was not confirmed; inspect the existing session before retrying"
+    return state, reason
+
+
+def supervise(adapter: Adapter, root: pathlib.Path, job_id: str, generation: int) -> int:
     job_dir = job_path(root, job_id)
     job = load_job(job_dir)
     turn = current_turn(job)
     number = int(turn["turn"])
+    if generation != number or turn.get("state") not in RUNNING_STATES:
+        return 0
     files = turn_files(job_dir, number)
+    stop_path = files["prompt"].with_suffix(".stop")
     poll = float(os.environ.get("DLG_POLL_INTERVAL", "2"))
     idle_limit = float(turn.get("idle_timeout_seconds") or 0)
     max_runtime = float(turn.get("max_runtime_seconds") or 0)
-    binary = adapter.find_binary()
+    global PINNED_PROVIDER
+    binary = turn.get("provider_binary")
+    launcher = turn.get("provider_launcher")
+    if (not isinstance(binary, str) or not pathlib.Path(binary).is_absolute() or
+        not isinstance(launcher, list) or not launcher or
+        any(not isinstance(item, str) or not pathlib.Path(item).is_absolute() for item in launcher)):
+        binary = None
+    else:
+        PINNED_PROVIDER = (binary, launcher)
     stop_requested = {"signal": None}
 
     def on_signal(signum, _frame):
         stop_requested["signal"] = signum
 
-    signal.signal(signal.SIGTERM, on_signal)
-    signal.signal(signal.SIGINT, on_signal)
-    signal.signal(signal.SIGHUP, on_signal)
+    register_stop_signals(on_signal)
 
     def update(**fields: Any) -> None:
         nonlocal job
         job = load_job(job_dir)
+        if int(current_turn(job)["turn"]) != generation:
+            raise RuntimeError("superseded worker turn; refusing to update a different generation")
         current_turn(job).update(fields)
         save_job(job_dir, job)
 
-    update(supervisor_pid=os.getpid())
+    update(supervisor_pid=os.getpid(), supervisor_identity=process_identity(os.getpid()))
+    if stop_path.exists():
+        update(state="stopped", reason="stopped before provider launch", finished_at=iso())
+        return 0
     if not binary:
         update(state="failed", reason=f"{adapter.binary} executable not found (set {adapter.bin_env})",
                finished_at=iso())
         return 127
 
-    argv, stdin_path = adapter.command(binary, turn.get("options", {}), bool(turn.get("yolo")),
-                                       turn.get("resume_session_id"), files["prompt"], files["result"])
+    try:
+        argv, stdin_path = adapter.command(binary, turn.get("options", {}), bool(turn.get("yolo")),
+                                           turn.get("resume_session_id"), files["prompt"], files["result"])
+    except (OSError, SystemExit, ValueError) as exc:
+        update(state="failed", reason=f"launch rejected: {exc}", finished_at=iso())
+        return 127
     stdin = open(stdin_path, "rb") if stdin_path else subprocess.DEVNULL
     events_fh = open(files["events"], "ab")
     stderr_fh = open(files["stderr"], "ab")
     try:
-        child = subprocess.Popen(argv, cwd=job["workspace"], stdin=stdin, stdout=events_fh, stderr=stderr_fh,
-                                 start_new_session=True, close_fds=True)
+        child_env = {**os.environ, "DLG_TURN_STOP_FILE": str(stop_path), "PYTHONIOENCODING": "utf-8"}
+        if stop_path.exists():
+            update(state="stopped", reason="stopped before provider launch", finished_at=iso())
+            return 0
+        launch_options = dict(cwd=job["workspace"], stdin=stdin, stdout=events_fh, stderr=stderr_fh,
+                              close_fds=True, env=child_env, **DETACH_OPTIONS)
+        worker_argv = provider_argv(argv)
+        containment = None
+        if IS_WINDOWS:
+            child, containment = dlg_windows.gated_popen(worker_argv, **launch_options)
+        else:
+            child = subprocess.Popen(worker_argv, **launch_options)
     except OSError as exc:
         update(state="failed", reason=f"launch failed: {exc}", finished_at=iso())
         return 127
@@ -650,7 +863,7 @@ def supervise(adapter: Adapter, root: pathlib.Path, job_id: str) -> int:
         if stdin_path:
             stdin.close()
 
-    update(state="running", child_pid=child.pid, command=[*argv[:1], *[a if len(a) < 200 else "<prompt>" for a in argv[1:]]])
+    update(state="running", child_pid=child.pid, command=[argv[0], "<arguments redacted>"])
     append_progress(job_dir, number, [{"kind": "state", "text": f"{adapter.label} turn {number} started (pid {child.pid})"}])
 
     parse = TurnState()
@@ -664,7 +877,7 @@ def supervise(adapter: Adapter, root: pathlib.Path, job_id: str) -> int:
     reason: str | None = None
     final_state: str | None = None
 
-    def read_new_events() -> bool:
+    def read_new_events(*, eof: bool = False) -> bool:
         nonlocal offset, pending
         try:
             with open(files["events"], "rb") as fh:
@@ -672,12 +885,12 @@ def supervise(adapter: Adapter, root: pathlib.Path, job_id: str) -> int:
                 chunk = fh.read()
         except OSError:
             return False
-        if not chunk:
+        if not chunk and not (eof and pending):
             return False
         offset += len(chunk)
         data = pending + chunk
         lines = data.split(b"\n")
-        pending = lines.pop()
+        pending = b"" if eof else lines.pop()
         items: list[dict[str, str]] = []
         for raw in lines:
             raw = raw.strip()
@@ -720,7 +933,7 @@ def supervise(adapter: Adapter, root: pathlib.Path, job_id: str) -> int:
                counters=dict(parse.counters), last_step=parse.last_step, todo=parse.todo, model=parse.model)
         if exited:
             break
-        if stop_requested["signal"] is not None:
+        if stop_requested["signal"] is not None or stop_path.exists():
             final_state, reason = "stopped", "stopped by lead agent"
         elif idle_limit and idle_for >= idle_limit:
             final_state, reason = "timed_out", f"no output or CPU activity for {human(idle_for)} (idle timeout {human(idle_limit)})"
@@ -728,24 +941,38 @@ def supervise(adapter: Adapter, root: pathlib.Path, job_id: str) -> int:
             final_state, reason = "timed_out", f"max runtime {human(max_runtime)} reached"
         if final_state:
             append_progress(job_dir, number, [{"kind": "state", "text": reason}])
-            kill_tree(child.pid)
+            if adapter.cli == "claude-bg":
+                # Its daemon may outlive the local watcher process tree.
+                stop_path.touch(exist_ok=True)
+                try:
+                    child.wait(timeout=25)
+                except subprocess.TimeoutExpired:
+                    pass
+            if containment:
+                containment.close()
+            else:
+                kill_tree(child.pid)
             child.wait()
             break
         time.sleep(poll)
 
     exit_code = child.returncode
-    kill_tree(child.pid, grace=2.0)  # reap helpers (MCP servers etc.) left behind by the CLI
-    read_new_events()
-    if pending.strip():
-        pending += b"\n"
-        read_new_events()
+    if containment:
+        containment.close()
+    elif not IS_WINDOWS:
+        kill_tree(child.pid, grace=2.0)  # reap helpers (MCP servers etc.) left behind by the CLI
+    read_new_events(eof=True)
+    final_state, reason = reconcile_background_stop(adapter.cli, parse.outcome, final_state, reason, stop_path.exists())
     if not final_state:
         if parse.outcome == "failed" or (exit_code != 0 and parse.outcome != "success"):
             final_state = "failed"
             reason = parse.error or f"{adapter.binary} exited with code {exit_code}"
-        else:
+        elif parse.outcome == "success":
             final_state = "completed"
             reason = None
+        else:
+            final_state = "unverified"
+            reason = "provider exited without a recognized terminal result; inspect the captured session/log before retrying"
     if parse.final_text and not (files["result"].exists() and files["result"].stat().st_size):
         files["result"].write_text(parse.final_text.rstrip() + "\n", encoding="utf-8")
     extra: dict[str, Any] = {}
@@ -862,6 +1089,10 @@ class Runtime:
     def _launch_turn(self, root: pathlib.Path, job_dir: pathlib.Path, job: dict[str, Any], args: argparse.Namespace,
                      prompt: str, mode: str, session_id: str | None) -> dict[str, Any]:
         previous = job["turns"][-1] if job["turns"] else None
+        binary = self.adapter.find_binary()
+        if not binary:
+            raise SystemExit(f"{self.adapter.binary} executable not found; set absolute {self.adapter.bin_env}")
+        launcher = provider_argv([binary])
         number = len(job["turns"]) + 1
         files = turn_files(job_dir, number)
         idle = args.idle_timeout if args.idle_timeout is not None else (
@@ -878,11 +1109,17 @@ class Runtime:
             "idle_timeout_seconds": idle,
             "max_runtime_seconds": max_runtime,
             "resume_session_id": session_id,
+            "provider_binary": binary,
+            "provider_launcher": launcher,
         }
         files["prompt"].write_text(prompt, encoding="utf-8")
         job["turns"].append(turn)
         save_job(job_dir, job)
-        spawn_supervisor(self.script, root, job["job_id"], job["workspace"])
+        try:
+            spawn_supervisor(self.script, root, job["job_id"], job["workspace"], number)
+        except OSError as exc:
+            turn.update(state="failed", reason=f"cannot start supervisor: {exc}", finished_at=iso())
+            save_job(job_dir, job)
         deadline = time.monotonic() + 3
         while time.monotonic() < deadline and current_turn(load_job(job_dir)).get("state") == "starting":
             time.sleep(0.1)
@@ -899,12 +1136,18 @@ class Runtime:
 
     def cmd_doctor(self, args: argparse.Namespace) -> int:
         binary = self.adapter.find_binary()
-        report: dict[str, Any] = {"cli": self.adapter.cli, "binary": binary, "available": bool(binary),
-                                  "state_root": str(self.root(args)), "python": sys.version.split()[0]}
+        report: dict[str, Any] = {"cli": self.adapter.cli, "binary": binary, "available": False,
+                                  "located": bool(binary), "state_root": str(self.root(args)),
+                                  "python": sys.version.split()[0]}
         if binary:
             report.update(self.adapter.doctor(binary))
+            report["available"] = report.get("version_exit_code") == 0 and bool(report.get("version"))
+        else:
+            candidate = os.environ.get(self.adapter.bin_env) or native_on_path(self.adapter.binary)
+            if candidate:
+                report["binary_error"] = f"Cannot safely launch {candidate}; use an absolute path to the native executable via {self.adapter.bin_env}."
         emit(report)
-        return 0 if binary else 1
+        return 0 if report["available"] else 1
 
     def cmd_models(self, args: argparse.Namespace) -> int:
         binary = self.adapter.find_binary()
@@ -939,18 +1182,19 @@ class Runtime:
     def cmd_continue(self, args: argparse.Namespace) -> int:
         root = self.root(args)
         job_dir = job_path(root, args.job_id)
-        job = load_job(job_dir)
-        state = effective_state(job)
-        if state in RUNNING_STATES:
-            raise SystemExit(f"job {args.job_id} is still running; wait for it or stop it first")
-        session_id = args.session_id or job.get("session_id") or current_turn(job).get("session_id")
-        if not session_id:
-            raise SystemExit("no session id was captured for this job; pass --session-id or start a fresh job")
-        if not pathlib.Path(job["workspace"]).is_dir():
-            raise SystemExit(f"recorded workspace no longer exists: {job['workspace']}")
-        prompt = FOLLOWUP_CONTRACT.format(label=self.adapter.label, skill=self.adapter.skill) + task_text(args)
-        emit(self._launch_turn(root, job_dir, job, args, prompt, "resume", session_id))
-        return 0
+        with job_change_lock(job_dir):
+            job = load_job(job_dir)
+            state = effective_state(job)
+            if state in RUNNING_STATES:
+                raise SystemExit(f"job {args.job_id} is still running; wait for it or stop it first")
+            session_id = args.session_id or job.get("session_id") or current_turn(job).get("session_id")
+            if not session_id:
+                raise SystemExit("no session id was captured for this job; pass --session-id or start a fresh job")
+            if not pathlib.Path(job["workspace"]).is_dir():
+                raise SystemExit(f"recorded workspace no longer exists: {job['workspace']}")
+            prompt = FOLLOWUP_CONTRACT.format(label=self.adapter.label, skill=self.adapter.skill) + task_text(args)
+            emit(self._launch_turn(root, job_dir, job, args, prompt, "resume", session_id))
+            return 0
 
     def cmd_status(self, args: argparse.Namespace) -> int:
         job_dir = job_path(self.root(args), args.job_id)
@@ -1042,26 +1286,27 @@ class Runtime:
 
     def cmd_stop(self, args: argparse.Namespace) -> int:
         job_dir = job_path(self.root(args), args.job_id)
-        job = load_job(job_dir)
-        turn = current_turn(job)
-        if effective_state(job) not in RUNNING_STATES:
-            emit({"job_id": args.job_id, "state": effective_state(job), "note": "not running"})
-            return 0
-        supervisor = turn.get("supervisor_pid")
-        if pid_alive(supervisor):
-            os.kill(supervisor, signal.SIGTERM)
-        deadline = time.monotonic() + args.grace + 5
-        while time.monotonic() < deadline and pid_alive(supervisor):
-            time.sleep(0.1)
-        if turn.get("child_pid"):
-            kill_tree(int(turn["child_pid"]), grace=1.0)
-        job = load_job(job_dir)
-        turn = current_turn(job)
-        if turn.get("state") in RUNNING_STATES:
-            turn.update(state="stopped", reason="stopped by lead agent", finished_at=iso())
-            save_job(job_dir, job)
-        emit({"job_id": args.job_id, "state": current_turn(load_job(job_dir))["state"]})
-        return 0
+        with job_change_lock(job_dir):
+            job = load_job(job_dir)
+            turn = current_turn(job)
+            if effective_state(job) not in RUNNING_STATES:
+                emit({"job_id": args.job_id, "state": effective_state(job), "note": "not running"})
+                return 0
+            generation = int(turn["turn"])
+            marker = turn_files(job_dir, generation)["prompt"].with_suffix(".stop")
+            marker.touch(exist_ok=True)
+            deadline = time.monotonic() + args.grace + (26 if self.adapter.cli == "claude-bg" else 5)
+            while time.monotonic() < deadline:
+                current = current_turn(load_job(job_dir))
+                if int(current["turn"]) != generation:
+                    raise SystemExit("turn changed; no other turn was stopped")
+                if current.get("state") not in RUNNING_STATES:
+                    emit({"job_id": args.job_id, "state": current["state"]})
+                    return 0 if current["state"] == "stopped" else 1
+                time.sleep(.05)
+            emit({"job_id": args.job_id, "state": current["state"],
+                  "note": "stop requested; supervisor has not confirmed exit"})
+            return 1
 
     def cmd_list(self, args: argparse.Namespace) -> int:
         root = self.root(args)
@@ -1125,20 +1370,22 @@ class Runtime:
             if args.job and job_dir.name not in args.job:
                 continue
             try:
-                job = load_job(job_dir)
-            except (OSError, json.JSONDecodeError):
+                with job_change_lock(job_dir):
+                    job = load_job(job_dir)
+                    if effective_state(job) in RUNNING_STATES:
+                        kept_running += 1
+                        continue
+                    stamp = parse_iso(current_turn(job).get("finished_at")) or parse_iso(job.get("updated_at"))
+                    if not args.job and stamp and stamp > cutoff:
+                        continue
+                    size = dir_size(job_dir)
+                    if not args.dry_run:
+                        shutil.rmtree(job_dir)
+                    removed.append(job_dir.name)
+                    freed += size
+            except (OSError, json.JSONDecodeError, SystemExit):
+                # A concurrent mutator or another prune owns this job.
                 continue
-            if effective_state(job) in RUNNING_STATES:
-                kept_running += 1
-                continue
-            stamp = parse_iso(current_turn(job).get("finished_at")) or parse_iso(job.get("updated_at"))
-            if not args.job and stamp and stamp > cutoff:
-                continue
-            size = dir_size(job_dir)
-            if not args.dry_run:
-                shutil.rmtree(job_dir)
-            removed.append(job_dir.name)
-            freed += size
         emit({"dry_run": args.dry_run, "removed": removed, "freed_bytes": freed,
               "running_skipped": kept_running, "state_root": str(root)})
         return 0
@@ -1220,11 +1467,13 @@ def build_parser(adapter: Adapter, runtime: Runtime) -> argparse.ArgumentParser:
     p.add_argument("--dry-run", action="store_true")
     p = sub.add_parser("_supervise")
     p.add_argument("job_id")
-    p.set_defaults(func=lambda a: supervise(adapter, runtime.root(a), a.job_id))
+    p.add_argument("generation", type=int)
+    p.set_defaults(func=lambda a: supervise(adapter, runtime.root(a), a.job_id, a.generation))
     return parser
 
 
 def main(adapter: Adapter, script: str, argv: list[str] | None = None) -> int:
+    configure_console()
     runtime = Runtime(adapter, pathlib.Path(script).resolve())
     args = build_parser(adapter, runtime).parse_args(argv)
     return int(args.func(args) or 0)

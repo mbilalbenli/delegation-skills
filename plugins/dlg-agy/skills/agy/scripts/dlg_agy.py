@@ -39,7 +39,7 @@ class AgyAdapter(core.Adapter):
     def _options(parser: argparse.ArgumentParser, inherit: bool) -> None:
         parser.add_argument("--model", required=not inherit,
                             help="user-selected model id or family from `agy models`")
-        parser.add_argument("--effort", choices=EFFORTS,
+        parser.add_argument("--effort", choices=[*EFFORTS, "provider-default"],
                             help="reasoning effort (medium by default; inherited on the same model)")
         parser.add_argument("--agent", help="agy agent name")
         parser.add_argument("--sandbox", action=argparse.BooleanOptionalAction, default=None,
@@ -47,8 +47,8 @@ class AgyAdapter(core.Adapter):
 
     def catalog(self, binary: str) -> dict[str, str]:
         try:
-            proc = subprocess.run([binary, "models"], stdin=subprocess.DEVNULL,
-                                  text=True, capture_output=True, timeout=30)
+            proc = subprocess.run(core.provider_argv([binary, "models"]), stdin=subprocess.DEVNULL,
+                                  text=True, encoding="utf-8", capture_output=True, timeout=30)
         except (OSError, subprocess.SubprocessError) as exc:
             raise SystemExit(f"Cannot read agy model catalog: {exc}") from exc
         if proc.returncode != 0:
@@ -61,6 +61,52 @@ class AgyAdapter(core.Adapter):
         if not models:
             raise SystemExit("No recognized entries from agy models; no worker was launched.")
         return models
+
+    def models(self, binary: str, cwd: str | None = None) -> list[dict[str, Any]]:
+        return [{"model": slug, "label": label, "effort": match[1] if (match := EFFORT_SUFFIX.search(slug)) else None}
+                for slug, label in self.catalog(binary).items()]
+
+    def model_efforts(self, binary: str, model: str) -> tuple[str, ...] | None:
+        """Read-only provider slash command. None means unknown, () confirmed fixed."""
+        try:
+            result = subprocess.run(core.provider_argv(
+                [binary, "--print", "/effort", "--model", model, "--output-format", "json"]),
+                stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", timeout=25)
+        except (OSError, subprocess.SubprocessError):
+            return None
+
+        def read(value):
+            if isinstance(value, dict):
+                if value.get("adjustable") is False or value.get("is_adjustable") is False:
+                    return ()
+                for key in ("available", "levels", "availableLevels", "available_levels", "availableEfforts",
+                            "available_efforts", "supported_efforts", "tiers", "available_tiers"):
+                    levels = value.get(key)
+                    if isinstance(levels, list):
+                        recognized = tuple(level for level in levels if isinstance(level, str) and level in EFFORTS)
+                        if recognized:
+                            return recognized
+                for key in ("result", "response", "effort", "data"):
+                    found = read(value.get(key))
+                    if found is not None:
+                        return found
+            elif isinstance(value, str):
+                if re.search(r"not adjustable|isn.t adjustable|fixed (?:reasoning )?(?:effort|budget)", value, re.I):
+                    return ()
+                match = re.search(r"available(?: effort)?(?: tiers| levels)?\s*:\s*([^\r\n]+)", value, re.I)
+                if match:
+                    found = tuple(item for item in re.findall(r"[a-z]+", match[1].lower()) if item in EFFORTS)
+                    if found:
+                        return found
+            return None
+
+        if result.returncode != 0:
+            return None
+        try:
+            parsed = core.json.loads(result.stdout)
+        except ValueError:
+            parsed = result.stdout
+        return read(parsed)
 
     def turn_options(self, args: argparse.Namespace, previous: dict[str, Any] | None) -> dict[str, Any]:
         previous = previous or {}
@@ -81,6 +127,18 @@ class AgyAdapter(core.Adapter):
         available_efforts = [level for level in EFFORTS if f"{base}-{level}" in catalog]
         if candidate in catalog:
             selected, separate_effort = candidate, None
+        elif base in catalog:
+            tiers = self.model_efforts(self.find_binary() or self.binary, base)
+            if tiers is not None and effort in tiers:
+                selected, separate_effort = base, effort
+            elif tiers == () and effort == "provider-default":
+                selected, separate_effort = base, None
+            else:
+                options = ", ".join(dict.fromkeys([*available_efforts, *(tiers or ())]))
+                if tiers == ():
+                    options = options or "provider-default (explicit, fixed budget)"
+                raise SystemExit(f"Model {base!r} does not advertise effort {effort!r}; "
+                                 f"choose from {options or 'the model tier list in agy /effort'}.")
         elif available_efforts:
             raise SystemExit(f"Model {base!r} does not expose the requested effort {effort!r}; "
                              f"choose one of {', '.join(available_efforts)}.")
@@ -148,9 +206,9 @@ class AgyAdapter(core.Adapter):
     def read_usage(self, binary: str, args: argparse.Namespace) -> dict[str, Any]:
         """`agy --print /usage`: a local slash command, no model request, no conversation."""
         try:
-            proc = subprocess.run([binary, "--print", "/usage", "--output-format", "stream-json",
-                                   "--print-timeout", "120s"], stdin=subprocess.DEVNULL,
-                                  capture_output=True, text=True, timeout=180)
+            proc = subprocess.run(core.provider_argv([binary, "--print", "/usage", "--output-format", "stream-json",
+                                   "--print-timeout", "120s"]), stdin=subprocess.DEVNULL,
+                                  capture_output=True, text=True, encoding="utf-8", timeout=180)
         except (OSError, subprocess.SubprocessError) as exc:
             raise core.UsageError(f"agy /usage failed: {exc}")
         data = None

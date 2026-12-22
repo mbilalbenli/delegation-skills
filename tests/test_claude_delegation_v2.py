@@ -37,9 +37,9 @@ class ClaudeDelegationV2(unittest.TestCase):
             self.assertTrue((p / "skills" / slug / "SKILL.md").is_file())
             for manifest in ("plugin.json", ".codex-plugin/plugin.json", ".muse-plugin/plugin.json"):
                 with self.subTest(slug=slug, manifest=manifest):
-                    meta = json.loads((p / manifest).read_text())
+                    meta = json.loads((p / manifest).read_text(encoding="utf-8"))
                     self.assertEqual(meta["name"], f"dlg-{slug}")
-                    self.assertEqual(meta["version"], "2.0.0")
+                    self.assertEqual(meta["version"], "2.0.1")
 
     def test_start_without_model_fails_without_command_or_files(self):
         for slug in SKILLS:

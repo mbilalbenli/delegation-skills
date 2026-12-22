@@ -1,6 +1,6 @@
 {
   "name": "dlg-claude-bg",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Delegate bounded background work to Claude Code and monitor the same session.",
   "author": {
     "name": "Muhammed Bilal Benli"

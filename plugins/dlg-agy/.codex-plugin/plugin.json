@@ -1,6 +1,6 @@
 {
   "name": "dlg-agy",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Delegate bounded work to Antigravity CLI and monitor the same session.",
   "author": {
     "name": "Muhammed Bilal Benli"

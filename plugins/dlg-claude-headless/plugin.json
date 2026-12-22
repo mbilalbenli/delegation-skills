@@ -1,6 +1,6 @@
 {
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "dlg-claude-headless",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Delegate bounded noninteractive work to Claude Code and monitor the same session."
 }

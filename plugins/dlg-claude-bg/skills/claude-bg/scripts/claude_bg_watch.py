@@ -21,6 +21,8 @@ import sys
 import time
 from typing import Any
 
+import dlg_core as core
+
 SCRUB_ENV = ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_HOST_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION",
              "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_CODE_ENTRYPOINT",
              "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_CHILD_NOTES_DIR", "CLAUDE_CODE_SDK_HAS_HOST_AUTH_REFRESH")
@@ -35,7 +37,7 @@ def env() -> dict[str, str]:
 
 
 def out(event: dict[str, Any]) -> None:
-    print(json.dumps(event, ensure_ascii=False), flush=True)
+    print(json.dumps(event, ensure_ascii=True), flush=True)
 
 
 def claude_home() -> pathlib.Path:
@@ -43,7 +45,7 @@ def claude_home() -> pathlib.Path:
 
 
 def run(argv: list[str], timeout: float = 60) -> subprocess.CompletedProcess:
-    return subprocess.run(argv, text=True, capture_output=True, timeout=timeout, env=env(), stdin=subprocess.DEVNULL)
+    return subprocess.run(core.provider_argv(argv), text=True, encoding="utf-8", capture_output=True, timeout=timeout, env=env(), stdin=subprocess.DEVNULL)
 
 
 def agents(binary: str) -> list[dict[str, Any]]:
@@ -137,15 +139,19 @@ def stop_and_settle(binary: str, session_id: str) -> None:
     """Stop the session if it is open and wait until Claude no longer tracks a process for it."""
     row = find(agents(binary), session=session_id)
     if not row:
-        return
+        raise RuntimeError("recorded Claude background session is not present; no follow-up was launched")
     if row.get("state") != "stopped" or row.get("pid") is not None:
-        run([binary, "stop", row["id"]])
+        stopped = run([binary, "stop", row["id"]])
+        if stopped.returncode:
+            raise RuntimeError("Claude rejected the stop request; no follow-up was launched")
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
         current = find(agents(binary), session=session_id)
         if not current or (current.get("state") == "stopped" and current.get("pid") is None):
             break
         time.sleep(1)
+    else:
+        raise RuntimeError("Claude did not confirm session stop; no follow-up was launched")
     time.sleep(float(os.environ.get("DLG_CLAUDE_BG_SETTLE", "2")))  # the daemon releases the session just after
 
 
@@ -212,14 +218,22 @@ def main() -> int:
     def on_signal(signum, _frame):
         if short["id"]:
             try:
-                run([args.binary, "stop", short["id"]], timeout=20)
-                out({"type": "stopped", "text": f"stopped background session {short['id']}"})
-            except (OSError, subprocess.SubprocessError):
+                result = run([args.binary, "stop", short["id"]], timeout=12)
+                if result.returncode == 0:
+                    deadline = time.monotonic() + 8
+                    while time.monotonic() < deadline:
+                        row = find(agents(args.binary), short=short["id"])
+                        if not row or (row.get("state") == "stopped" and row.get("pid") is None):
+                            out({"type": "stopped", "text": f"stopped background session {short['id']}"})
+                            sys.exit(128 + signum)
+                        time.sleep(.25)
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
                 pass
+        out({"type": "error", "text": "Background session stop could not be confirmed."})
         sys.exit(128 + signum)
 
-    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-        signal.signal(sig, on_signal)
+    core.register_stop_signals(on_signal)
+    stop_path = os.environ.get("DLG_TURN_STOP_FILE")
 
     try:
         if args.track:
@@ -246,6 +260,11 @@ def main() -> int:
         return 1
 
     sid, cwd = row.get("sessionId"), row.get("cwd") or os.getcwd()
+    if args.resume and sid != args.resume:
+        if short["id"] and sid:
+            run([args.binary, "stop", short["id"]])
+        out({"type": "error", "text": "Claude returned a different session identity; follow-up was not accepted."})
+        return 1
     out({"type": "session", "session_id": sid, "short_id": short["id"], "name": row.get("name"),
          "attach": f"claude attach {short['id']}"})
     last: tuple[Any, ...] = ()
@@ -253,6 +272,8 @@ def main() -> int:
     seen_busy = first_busy
     idle_polls = 0
     while True:
+        if stop_path and pathlib.Path(stop_path).exists():
+            on_signal(signal.SIGTERM, None)
         try:
             row = find(agents(args.binary), short=short["id"])
             misses = 0

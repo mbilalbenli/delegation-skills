@@ -268,9 +268,9 @@ class ClaudeHeadlessAdapter(core.Adapter):
         if not args.model:
             raise core.UsageError("--probe needs an explicit --model chosen by the user; no request was sent.")
         with tempfile.TemporaryDirectory() as cwd:
-            proc = subprocess.run([binary, "-p", "--output-format", "stream-json", "--verbose", "--model", args.model,
-                                   "--no-session-persistence", "--permission-prompts", "none", "--tools", ""],
-                                  input="Reply with exactly: OK", text=True, capture_output=True, timeout=180,
+            proc = subprocess.run(core.provider_argv([binary, "-p", "--output-format", "stream-json", "--verbose", "--model", args.model,
+                                   "--no-session-persistence", "--permission-prompts", "none", "--tools", ""]),
+                                  input="Reply with exactly: OK", text=True, encoding="utf-8", capture_output=True, timeout=180,
                                   cwd=cwd, env=scrubbed_env())
         info, error = None, None
         for line in proc.stdout.splitlines():
@@ -293,7 +293,7 @@ class ClaudeHeadlessAdapter(core.Adapter):
         report = super().doctor(binary)
         report["model_discovery"] = pick_model_hint()
         try:
-            proc = subprocess.run([binary, "auth", "status"], text=True, capture_output=True, timeout=30,
+            proc = subprocess.run(core.provider_argv([binary, "auth", "status"]), text=True, encoding="utf-8", capture_output=True, timeout=30,
                                   env=scrubbed_env())
             status = core.json.loads(proc.stdout or "{}")
             report["auth"] = {k: status.get(k) for k in ("loggedIn", "authMethod", "subscriptionType", "loginExpiresAt")

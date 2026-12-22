@@ -1,6 +1,6 @@
 {
   "name": "dlg-ds",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Delegate bounded work through OpenCode and monitor the same session.",
   "author": {
     "name": "Muhammed Bilal Benli"

@@ -1,4 +1,4 @@
-# Delegation Skills · v2.0
+# Delegation Skills · v2.0.1
 
 One workflow for delegating bounded tasks to other coding agents. Install only the workers you need. Your primary agent remains responsible for permissions, verifying results, and continuing the same worker session.
 
@@ -62,6 +62,33 @@ python3 scripts/install_skill.py agy --destination /path/to/client/skills
 
 The installer refuses to replace an existing directory. Check the [Codex plugin format](https://developers.openai.com/plugins/build/plugins) and [Claude plugin documentation](https://code.claude.com/docs/en/plugins) if your client version differs.
 
+### Platform and CLI checks
+
+Use the provider's native binary for your platform; on Windows the wrappers
+require a direct executable (e.g. `codex.exe`, `claude.exe`, `agy.exe`,
+`opencode.exe`), not arbitrary npm `.cmd`/`.bat` shims. Official npm Codex installs may resolve to the package’s validated Node entrypoint without invoking its shell shim. Otherwise,
+install the official native package or set the documented `DLG_*_BIN` to its
+absolute executable path. Muse availability depends on the native binaries
+provided for your account/platform. Run the skill's `doctor` after installation.
+On native Windows use `py -3` or `python` instead of `python3`; WSL is a
+separate Linux environment with separate CLI authentication.
+
+| Provider contract reviewed | Upstream reference |
+| --- | --- |
+| Claude Code 2.1.355 | [Install](https://code.claude.com/docs/en/setup) · [CLI](https://code.claude.com/docs/en/cli-reference) · [Background](https://code.claude.com/docs/en/agent-view#from-your-shell) |
+| Codex CLI 0.179.0 | [Release](https://github.com/openai/codex/releases/tag/rust-v0.179.0) · [CLI](https://developers.openai.com/codex/cli/reference) |
+| Antigravity 1.5.31 | [Install](https://antigravity.google/docs/getting-started/?tab=cli) · [Effort](https://antigravity.google/docs/cli/commands/effort/) |
+| OpenCode 2.6.7 | [Release](https://github.com/anomalyco/opencode/releases/tag/v2.6.7) · [CLI](https://opencode.ai/docs/cli/) |
+| Muse 1.5.0 | [Changelog](https://dev.meta.ai/docs/muse-code/changelog) |
+
+These are inspected upstream contracts, not a claim that every version and
+account was exercised with a live model. On Windows prompts passed as a
+single argument (e.g. some interactive-style resume paths) must fit the
+native command-line limit; put large context in a workspace file, then
+reference it with a short task. Job state uses `%LOCALAPPDATA%/dlg-v2` on native
+Windows unless explicitly configured. An exit without a recognized terminal
+result is `unverified`; inspect the session and log before continuing or retrying.
+
 ## Consistent workflow
 
 1. Discover currently available models from the provider. If the user has not specified one, **ask** and show the available options. Never select a hard-coded model or automatically fall back to another model. Claude Code's installed CLI doesn't expose a supported noninteractive model catalog; use the authenticated `/model` picker and obtain an explicit choice.
@@ -93,7 +120,7 @@ python3 scripts/build_manifests.py
 python3 -m unittest discover -s tests -v
 ```
 
-Tests use local files and simulated provider commands; no paid generation is required. Provider capabilities and model IDs are live account-specific, so a successful packaging test does not guarantee access to every model. See each plugin's `SKILL.md` and references for limitations and troubleshooting.
+Tests use local files and simulated provider commands; no paid generation is required. See the [changelog](CHANGELOG.md). Provider capabilities and model IDs are live account-specific, so a successful packaging test does not guarantee access to every model. See each plugin's `SKILL.md` and references for limitations and troubleshooting.
 
 ## Version 2.0 changes
 

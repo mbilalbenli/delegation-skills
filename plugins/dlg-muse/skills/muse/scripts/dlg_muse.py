@@ -63,13 +63,28 @@ class MuseAdapter(core.Adapter):
         except (core.UsageError, OSError):
             return []
 
+    def models(self, binary: str, cwd: str | None = None) -> list[dict[str, Any]]:
+        catalog = self.catalog()
+        if catalog:
+            return [{"model": row["modelId"], "efforts": row["variants"] if isinstance(row.get("variants"), list) else None}
+                    for row in catalog if isinstance(row, dict) and isinstance(row.get("modelId"), str)]
+        proc = subprocess.run(core.provider_argv([binary, "--list-models"]), cwd=cwd, stdin=subprocess.DEVNULL,
+                              text=True, encoding="utf-8", capture_output=True, timeout=30, check=True)
+        ids = [line.strip() for line in proc.stdout.splitlines() if re.fullmatch(r"[a-zA-Z0-9_.:/-]+", line.strip())]
+        if not ids:
+            raise ValueError("Muse did not return a readable model list.")
+        return [{"model": item, "efforts": None} for item in ids]
+
     def check_effort(self, model: str, effort: str, catalog: list[dict[str, Any]]) -> None:
         if not catalog:
             raise SystemExit("Cannot read Muse's model/effort catalog; check the CLI and provider login.")
         row = catalog_row(catalog, model)
         if not row:
             raise SystemExit(f"Model {model!r} is not available. Choose a listed entry from `models`.")
-        variants = row.get("variants") or []
+        variants = row.get("variants")
+        if not isinstance(variants, list) or any(not isinstance(v, str) for v in variants):
+            raise SystemExit(f"Muse did not advertise known effort tiers for {model!r}; "
+                             "verify in Muse and choose a model with a supported tier.")
         if effort not in variants:
             available = ", ".join(variants) if variants else "no explicit efforts advertised"
             raise SystemExit(f"Effort {effort!r} is unsupported for {model!r}; catalog: {available}.")
@@ -216,8 +231,8 @@ class MuseAdapter(core.Adapter):
             return extra
         out = job_dir / f"turn-{int(turn['turn']):03d}.export.json"
         try:
-            proc = subprocess.run([binary, "export", "--session", state.session_id, "--out", str(out)],
-                                  stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+            proc = subprocess.run(core.provider_argv([binary, "export", "--session", state.session_id, "--out", str(out)]),
+                                  stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", timeout=120)
         except (OSError, subprocess.SubprocessError) as exc:
             return {**extra, "export_error": str(exc)}
         if proc.returncode != 0:

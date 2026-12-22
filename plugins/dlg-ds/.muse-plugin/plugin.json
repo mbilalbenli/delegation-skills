@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "name": "dlg-ds",
   "displayName": "DLG · DeepSeek / OpenCode",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Delegate bounded work through OpenCode and monitor the same session.",
   "compat": {
     "source": "native",

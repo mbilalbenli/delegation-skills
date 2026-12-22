@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "name": "dlg-muse",
   "displayName": "DLG · Muse Code",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Delegate bounded work to Muse Code and monitor the same session.",
   "compat": {
     "source": "native",
