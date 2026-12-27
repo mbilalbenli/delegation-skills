@@ -1,0 +1,7 @@
+interface:
+  display_name: "dlg:muse"
+  short_description: "Delegate bounded work to Muse Code"
+  default_prompt: "Use dlg:muse to select a model, delegate a bounded task, and verify its result."
+
+policy:
+  allow_implicit_invocation: true

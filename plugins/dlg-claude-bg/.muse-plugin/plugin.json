@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "name": "dlg-claude-bg",
-  "displayName": "DLG · Claude Code Background",
-  "version": "2.0.1",
-  "description": "Delegate bounded background work to Claude Code and monitor the same session.",
+  "displayName": "DLG · Claude Code Background (Safe)",
+  "version": "2.1.0",
+  "description": "Delegate bounded background work to Claude Code and monitor the same session. Safe: keeps approval prompts and sandboxing by default.",
   "compat": {
     "source": "native",
     "manifestDir": ".muse-plugin"

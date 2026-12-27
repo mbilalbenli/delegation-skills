@@ -75,6 +75,78 @@
         "authentication": "ON_USE"
       },
       "category": "Developer Tools"
+    },
+    {
+      "name": "dlg-agy-yolo",
+      "source": {
+        "source": "local",
+        "path": "./plugins/dlg-agy-yolo"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "category": "Developer Tools"
+    },
+    {
+      "name": "dlg-muse-yolo",
+      "source": {
+        "source": "local",
+        "path": "./plugins/dlg-muse-yolo"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "category": "Developer Tools"
+    },
+    {
+      "name": "dlg-codex-yolo",
+      "source": {
+        "source": "local",
+        "path": "./plugins/dlg-codex-yolo"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "category": "Developer Tools"
+    },
+    {
+      "name": "dlg-ds-yolo",
+      "source": {
+        "source": "local",
+        "path": "./plugins/dlg-ds-yolo"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "category": "Developer Tools"
+    },
+    {
+      "name": "dlg-claude-headless-yolo",
+      "source": {
+        "source": "local",
+        "path": "./plugins/dlg-claude-headless-yolo"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "category": "Developer Tools"
+    },
+    {
+      "name": "dlg-claude-bg-yolo",
+      "source": {
+        "source": "local",
+        "path": "./plugins/dlg-claude-bg-yolo"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "category": "Developer Tools"
     }
   ]
 }

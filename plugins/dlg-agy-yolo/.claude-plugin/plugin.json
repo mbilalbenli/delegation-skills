@@ -1,0 +1,10 @@
+{
+  "name": "dlg-agy-yolo",
+  "version": "2.1.0",
+  "description": "Delegate bounded work to Antigravity CLI and monitor the same session. Yolo: runs without approval prompts by default.",
+  "author": {
+    "name": "Muhammed Bilal Benli"
+  },
+  "repository": "https://github.com/mbilalbenli/delegation-skills",
+  "skills": "./skills/"
+}

@@ -1,4 +1,4 @@
-# Delegation Skills · v2.0.1
+# Delegation Skills · v2.1.0
 
 One workflow for delegating bounded tasks to other coding agents. Install only the workers you need. Your primary agent remains responsible for permissions, verifying results, and continuing the same worker session.
 
@@ -12,6 +12,17 @@ One workflow for delegating bounded tasks to other coding agents. Install only t
 | `dlg:ds` | `dlg-ds` | OpenCode (including DeepSeek) |
 | `dlg:claude-headless` | `dlg-claude-headless` | Claude Code headless |
 | `dlg:claude-bg` | `dlg-claude-bg` | Claude Code background session |
+
+### Safe or yolo
+
+Every worker comes in two packages. Install the one that matches how you want workers to run:
+
+| Package | Default posture |
+| --- | --- |
+| `dlg-agy`, `dlg-muse`, `dlg-codex`, `dlg-ds`, `dlg-claude-headless`, `dlg-claude-bg` | **Safe:** the provider's approval prompts and sandbox stay on. `--yolo` lifts them for a turn. |
+| The same name with `-yolo`, for example `dlg-agy-yolo` | **Yolo:** workers run without approval prompts, and without a sandbox where the provider has one. `--safe` restricts a job. |
+
+A yolo worker can run any command and change any file your account can. Use it only in workspaces you trust, and put real limits in the task text. Install one variant per worker: both contain the same skill name, so having both makes the choice ambiguous. In the examples below, add `-yolo` to a package name to get that variant. Job history is shared between the variants, and `continue` in a yolo package keeps the posture the job already had.
 
 All are independent packages; no board plugin or shared installation is required. `dlg:xxx` is the common natural-language workflow label. Clients that namespace by package name use the actual `dlg-xxx:xxx` skill identifier (for example `/dlg-agy:agy` in Claude Code), not a fabricated alias. Claude-to-Claude delegation is deliberately not exposed to prevent recursion.
 
@@ -35,7 +46,7 @@ Other provider names in the table can replace `dlg-agy`.
 /plugin install dlg-agy@delegation-skills
 ```
 
-The Claude marketplace includes the four external-provider plugins, not its own two worker variants.
+The Claude marketplace includes the four external-provider plugins in both variants, not its own two worker variants.
 
 **Muse Code:**
 
@@ -58,6 +69,8 @@ Other supported clients can install only the skill folder to their explicit skil
 
 ```sh
 python3 scripts/install_skill.py agy --destination /path/to/client/skills
+# yolo variant
+python3 scripts/install_skill.py agy --yolo --destination /path/to/client/skills
 ```
 
 The installer refuses to replace an existing directory. Check the [Codex plugin format](https://developers.openai.com/plugins/build/plugins) and [Claude plugin documentation](https://code.claude.com/docs/en/plugins) if your client version differs.
@@ -93,7 +106,7 @@ result is `unverified`; inspect the session and log before continuing or retryin
 
 1. Discover currently available models from the provider. If the user has not specified one, **ask** and show the available options. Never select a hard-coded model or automatically fall back to another model. Claude Code's installed CLI doesn't expose a supported noninteractive model catalog; use the authenticated `/model` picker and obtain an explicit choice.
 2. Apply `medium` reasoning effort when unspecified. If the selected provider/model does not advertise or accept medium, show the supported options and ask the user which to use. Explicit user choices take priority. Some OpenCode models offer only provider-specific variants. No silent downgrade or provider substitution.
-3. Give the worker an authorized, bounded objective, relevant context, exclusions and an acceptance check. Start safe (the provider's own sandbox/approval facilities still apply); only use a more permissive posture if the user explicitly authorizes it. Never use delegation to bypass a host restriction or quota.
+3. Give the worker an authorized, bounded objective, relevant context, exclusions and an acceptance check. The safe packages start with the provider's own sandbox/approval facilities; use a more permissive posture there only if the user explicitly authorizes it. Installing a yolo package is that choice for its workers. Never use delegation to bypass a host restriction or quota.
 4. Monitor status and results; verify the artifact/diff/test independently. Continue the same job for follow-ups; do not create a second worker by accident. Keep separate write workspaces when tasks overlap.
 
 Each skill documents its local commands. The shared lifecycle is `doctor`, `models`, `start`, `status`, `follow`, `wait`, `tail`, `result`, `continue`, `list`, `stop`, `usage`, `prune`. `models` is read-only; where noninteractive discovery is unavailable it reports the supported manual discovery route. `usage` may be unavailable depending on provider; read the skill and never assume quota. Some providers expose additional commands. Claude background launch settings are fixed for the session; choose a new explicitly authorized job if a change is necessary.
@@ -111,12 +124,12 @@ python3 plugins/dlg-agy/skills/agy/scripts/dlg_agy.py result '<job-id>'
 
 ## Safety and lifecycle
 
-The provider tools can access the specified workspace and may consume your subscription. Do not provide secrets in task prompts, share raw logs, or use `--yolo` by default. Worker logs and state are local, normally under `~/.local/state/dlg-v2/<provider>` or `$DLG_STATE_HOME`; keep them private. A supervisor timeout is not proof that a provider session ended: check results and the process before retrying. Only stop or prune jobs you are authorized to manage. Use `prune --dry-run` first. Do not run a worker against its own lead host recursively.
+The provider tools can access the specified workspace and may consume your subscription. Do not provide secrets in task prompts or share raw logs. Choose a yolo package only when unrestricted workers are acceptable. Worker logs and state are local, normally under `~/.local/state/dlg-v2/<provider>` or `$DLG_STATE_HOME`; keep them private. A supervisor timeout is not proof that a provider session ended: check results and the process before retrying. Only stop or prune jobs you are authorized to manage. Use `prune --dry-run` first. Do not run a worker against its own lead host recursively.
 
 ## Development and tests
 
 ```sh
-python3 scripts/build_manifests.py
+python3 scripts/build_manifests.py   # also regenerates plugins/*-yolo from the safe plugins; do not edit those by hand
 python3 -m unittest discover -s tests -v
 ```
 

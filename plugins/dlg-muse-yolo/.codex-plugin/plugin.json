@@ -1,0 +1,23 @@
+{
+  "name": "dlg-muse-yolo",
+  "version": "2.1.0",
+  "description": "Delegate bounded work to Muse Code and monitor the same session. Yolo: runs without approval prompts by default.",
+  "author": {
+    "name": "Muhammed Bilal Benli"
+  },
+  "repository": "https://github.com/mbilalbenli/delegation-skills",
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "DLG · Muse Code (Yolo)",
+    "shortDescription": "Delegate bounded work to Muse Code and monitor the same session. Yolo: runs without approval prompts by default.",
+    "developerName": "Muhammed Bilal Benli",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Read",
+      "Write"
+    ],
+    "defaultPrompt": [
+      "Use dlg:muse to delegate a bounded task. Ask me which model to use if I have not specified one."
+    ]
+  }
+}

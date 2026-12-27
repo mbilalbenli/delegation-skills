@@ -1,15 +1,15 @@
 {
   "name": "dlg-agy",
-  "version": "2.0.1",
-  "description": "Delegate bounded work to Antigravity CLI and monitor the same session.",
+  "version": "2.1.0",
+  "description": "Delegate bounded work to Antigravity CLI and monitor the same session. Safe: keeps approval prompts and sandboxing by default.",
   "author": {
     "name": "Muhammed Bilal Benli"
   },
   "repository": "https://github.com/mbilalbenli/delegation-skills",
   "skills": "./skills/",
   "interface": {
-    "displayName": "DLG · Antigravity",
-    "shortDescription": "Delegate bounded work to Antigravity CLI and monitor the same session.",
+    "displayName": "DLG · Antigravity (Safe)",
+    "shortDescription": "Delegate bounded work to Antigravity CLI and monitor the same session. Safe: keeps approval prompts and sandboxing by default.",
     "developerName": "Muhammed Bilal Benli",
     "category": "Developer Tools",
     "capabilities": [

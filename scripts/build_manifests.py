@@ -2,8 +2,9 @@
 """Build versioned independent marketplace manifests from the public provider index."""
 import json
 from pathlib import Path
+from yolo_variant import SUFFIX,generate
 ROOT=Path(__file__).resolve().parents[1]
-VERSION='2.0.1'
+VERSION='2.1.0'
 MARKET='delegation-skills'
 REPO='https://github.com/mbilalbenli/delegation-skills'
 PROVIDERS={
@@ -19,8 +20,13 @@ def write(path, obj):
  path.write_text(json.dumps(obj,indent=2,ensure_ascii=False)+'\n',encoding='utf-8',newline='\n')
 def build():
  codex=[];claude=[]
- for skill,(title,desc) in PROVIDERS.items():
-  name='dlg-'+skill; folder=ROOT/'plugins'/name
+ for skill in PROVIDERS: generate(ROOT,skill)
+ variants=[(skill,yolo) for yolo in (False,True) for skill in PROVIDERS]
+ for skill,yolo in variants:
+  title,desc=PROVIDERS[skill]
+  title+=' (Yolo)' if yolo else ' (Safe)'
+  desc+=' Yolo: runs without approval prompts by default.' if yolo else ' Safe: keeps approval prompts and sandboxing by default.'
+  name='dlg-'+skill+(SUFFIX if yolo else ''); folder=ROOT/'plugins'/name
   if not (folder/'skills'/skill/'SKILL.md').is_file(): raise FileNotFoundError(f'Incomplete plugin: {name}')
   base=dict(name=name,version=VERSION,description=desc,author={'name':'Muhammed Bilal Benli'},repository=REPO)
   codex_manifest={**base,'skills':'./skills/','interface':{'displayName':f'DLG · {title}','shortDescription':desc,'developerName':'Muhammed Bilal Benli','category':'Developer Tools','capabilities':['Read','Write'],'defaultPrompt':[f'Use dlg:{skill} to delegate a bounded task. Ask me which model to use if I have not specified one.']}}

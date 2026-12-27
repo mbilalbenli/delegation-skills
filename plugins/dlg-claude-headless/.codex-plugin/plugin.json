@@ -1,15 +1,15 @@
 {
   "name": "dlg-claude-headless",
-  "version": "2.0.1",
-  "description": "Delegate bounded noninteractive work to Claude Code and monitor the same session.",
+  "version": "2.1.0",
+  "description": "Delegate bounded noninteractive work to Claude Code and monitor the same session. Safe: keeps approval prompts and sandboxing by default.",
   "author": {
     "name": "Muhammed Bilal Benli"
   },
   "repository": "https://github.com/mbilalbenli/delegation-skills",
   "skills": "./skills/",
   "interface": {
-    "displayName": "DLG · Claude Code Headless",
-    "shortDescription": "Delegate bounded noninteractive work to Claude Code and monitor the same session.",
+    "displayName": "DLG · Claude Code Headless (Safe)",
+    "shortDescription": "Delegate bounded noninteractive work to Claude Code and monitor the same session. Safe: keeps approval prompts and sandboxing by default.",
     "developerName": "Muhammed Bilal Benli",
     "category": "Developer Tools",
     "capabilities": [

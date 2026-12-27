@@ -1,0 +1,7 @@
+interface:
+  display_name: "dlg:claude-bg"
+  short_description: "Delegate work to Claude Code background sessions the user can watch and attach to."
+  default_prompt: "Delegate an appropriate bounded task to a Claude Code background session, follow it, and continue from its result."
+
+policy:
+  allow_implicit_invocation: true

@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.1.0
+
+- Add a yolo package for every worker (`dlg-agy-yolo`, `dlg-muse-yolo`, `dlg-codex-yolo`, `dlg-ds-yolo`, `dlg-claude-headless-yolo`, `dlg-claude-bg-yolo`). Workers run without approval prompts by default; `--safe` restricts a job. The existing packages are the safe variant and behave as before.
+- Generate the yolo packages from the safe ones in `scripts/build_manifests.py`. `scripts/install_skill.py` accepts `--yolo`.
+
 ## 2.0.1
 
 - Add native Windows process liveness, CPU accounting and descendant cleanup, with cross-platform stop/continue serialization and robust UTF-8 output.

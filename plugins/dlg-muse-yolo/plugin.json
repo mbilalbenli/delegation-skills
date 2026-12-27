@@ -1,0 +1,6 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "dlg-muse-yolo",
+  "version": "2.1.0",
+  "description": "Delegate bounded work to Muse Code and monitor the same session. Yolo: runs without approval prompts by default."
+}

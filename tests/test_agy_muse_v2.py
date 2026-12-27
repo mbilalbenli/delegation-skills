@@ -123,7 +123,7 @@ class WorkerTest(unittest.TestCase):
             p=BASE / "plugins" / f"dlg-{provider}"
             self.assertEqual([x.name for x in (p/"skills").iterdir()], [provider])
             for manifest in ([[p/"plugin.json"]]+[[p/d/"plugin.json"] for d in (".codex-plugin",".claude-plugin",".muse-plugin")]):
-                self.assertEqual(json.loads(manifest[0].read_text(encoding="utf-8"))["version"],"2.0.1")
+                self.assertEqual(json.loads(manifest[0].read_text(encoding="utf-8"))["version"],"2.1.0")
 
 
 if __name__ == "__main__":
