@@ -1,6 +1,6 @@
 ---
 name: agy
-description: Delegate a bounded task to Antigravity CLI as a monitored background worker, then inspect, resume, stop or validate it. Yolo variant: workers run without approval prompts by default.
+description: Delegate a bounded task to Antigravity CLI as a monitored background worker, then inspect, resume, stop or validate it. This yolo variant runs workers without approval prompts by default.
 ---
 
 # dlg:agy

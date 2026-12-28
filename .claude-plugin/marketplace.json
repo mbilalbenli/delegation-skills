@@ -5,56 +5,56 @@
   },
   "metadata": {
     "description": "Independent monitored delegation skills",
-    "version": "2.1.0"
+    "version": "2.1.1"
   },
   "plugins": [
     {
       "name": "dlg-agy",
       "source": "./plugins/dlg-agy",
       "description": "Delegate bounded work to Antigravity CLI and monitor the same session. Safe: keeps approval prompts and sandboxing by default.",
-      "version": "2.1.0"
+      "version": "2.1.1"
     },
     {
       "name": "dlg-muse",
       "source": "./plugins/dlg-muse",
       "description": "Delegate bounded work to Muse Code and monitor the same session. Safe: keeps approval prompts and sandboxing by default.",
-      "version": "2.1.0"
+      "version": "2.1.1"
     },
     {
       "name": "dlg-codex",
       "source": "./plugins/dlg-codex",
       "description": "Delegate bounded work to Codex CLI and monitor the same session. Safe: keeps approval prompts and sandboxing by default.",
-      "version": "2.1.0"
+      "version": "2.1.1"
     },
     {
       "name": "dlg-ds",
       "source": "./plugins/dlg-ds",
       "description": "Delegate bounded work through OpenCode and monitor the same session. Safe: keeps approval prompts and sandboxing by default.",
-      "version": "2.1.0"
+      "version": "2.1.1"
     },
     {
       "name": "dlg-agy-yolo",
       "source": "./plugins/dlg-agy-yolo",
       "description": "Delegate bounded work to Antigravity CLI and monitor the same session. Yolo: runs without approval prompts by default.",
-      "version": "2.1.0"
+      "version": "2.1.1"
     },
     {
       "name": "dlg-muse-yolo",
       "source": "./plugins/dlg-muse-yolo",
       "description": "Delegate bounded work to Muse Code and monitor the same session. Yolo: runs without approval prompts by default.",
-      "version": "2.1.0"
+      "version": "2.1.1"
     },
     {
       "name": "dlg-codex-yolo",
       "source": "./plugins/dlg-codex-yolo",
       "description": "Delegate bounded work to Codex CLI and monitor the same session. Yolo: runs without approval prompts by default.",
-      "version": "2.1.0"
+      "version": "2.1.1"
     },
     {
       "name": "dlg-ds-yolo",
       "source": "./plugins/dlg-ds-yolo",
       "description": "Delegate bounded work through OpenCode and monitor the same session. Yolo: runs without approval prompts by default.",
-      "version": "2.1.0"
+      "version": "2.1.1"
     }
   ]
 }

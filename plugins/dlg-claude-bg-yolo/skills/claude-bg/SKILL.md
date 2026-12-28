@@ -1,6 +1,6 @@
 ---
 name: claude-bg
-description: Delegate bounded work to a Claude Code background session (`claude --bg`) that the user can watch, attach to and answer, follow it to completion and continue the same session. Use from Codex, Antigravity or Muse when the workspace is a folder the user trusts in Claude Code and they want to see or step into the Claude worker; not for use inside Claude Code. Yolo variant: workers run without approval prompts by default.
+description: Delegate bounded work to a Claude Code background session (`claude --bg`) that the user can watch, attach to and answer, follow it to completion and continue the same session. Use from Codex, Antigravity or Muse when the workspace is a folder the user trusts in Claude Code and they want to see or step into the Claude worker; not for use inside Claude Code. This yolo variant runs workers without approval prompts by default.
 ---
 
 # dlg:claude-bg

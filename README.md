@@ -1,4 +1,4 @@
-# Delegation Skills · v2.1.0
+# Delegation Skills · v2.1.1
 
 One workflow for delegating bounded tasks to other coding agents. Install only the workers you need. Your primary agent remains responsible for permissions, verifying results, and continuing the same worker session.
 

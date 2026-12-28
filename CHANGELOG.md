@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.1.1
+
+- Fix invalid YAML in the `SKILL.md` header of every yolo package. A strict parser rejected the description, so some clients could skip the skill. The safe packages were not affected.
+
 ## 2.1.0
 
 - Add a yolo package for every worker (`dlg-agy-yolo`, `dlg-muse-yolo`, `dlg-codex-yolo`, `dlg-ds-yolo`, `dlg-claude-headless-yolo`, `dlg-claude-bg-yolo`). Workers run without approval prompts by default; `--safe` restricts a job. The existing packages are the safe variant and behave as before.

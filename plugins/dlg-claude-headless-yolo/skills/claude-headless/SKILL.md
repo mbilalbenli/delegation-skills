@@ -1,6 +1,6 @@
 ---
 name: claude-headless
-description: Delegate bounded coding, research or review work to Claude Code in headless mode (`claude -p`) as monitored background workers, follow their progress and continue the same Claude session. Use from Codex, Antigravity or Muse when a Claude worker can run independently or in parallel; not for use inside Claude Code. Yolo variant: workers run without approval prompts by default.
+description: Delegate bounded coding, research or review work to Claude Code in headless mode (`claude -p`) as monitored background workers, follow their progress and continue the same Claude session. Use from Codex, Antigravity or Muse when a Claude worker can run independently or in parallel; not for use inside Claude Code. This yolo variant runs workers without approval prompts by default.
 ---
 
 # dlg:claude-headless

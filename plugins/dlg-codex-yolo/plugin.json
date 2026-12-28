@@ -1,6 +1,6 @@
 {
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "dlg-codex-yolo",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "description": "Delegate bounded work to Codex CLI and monitor the same session. Yolo: runs without approval prompts by default."
 }

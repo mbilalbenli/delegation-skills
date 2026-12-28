@@ -53,7 +53,7 @@ def _between(text, start, end, new, where):
 def _skill(skill, text, where):
     i = text.index('\ndescription: ')
     j = text.index('\n', i + 1)
-    text = text[:j] + ' Yolo variant: workers run without approval prompts by default.' + text[j:]
+    text = text[:j] + ' This yolo variant runs workers without approval prompts by default.' + text[j:]
     if skill in SAFE_FIRST:
         text = _swap(text, f'**dlg-{skill}** plugin', f'**dlg-{skill}{SUFFIX}** plugin', where)
         return _between(text, "5. The default is the provider's safe posture;", ' Local state contains',

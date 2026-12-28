@@ -1,6 +1,6 @@
 {
   "name": "dlg-codex-yolo",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "description": "Delegate bounded work to Codex CLI and monitor the same session. Yolo: runs without approval prompts by default.",
   "author": {
     "name": "Muhammed Bilal Benli"

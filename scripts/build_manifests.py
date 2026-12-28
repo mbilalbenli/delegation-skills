@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from yolo_variant import SUFFIX,generate
 ROOT=Path(__file__).resolve().parents[1]
-VERSION='2.1.0'
+VERSION='2.1.1'
 MARKET='delegation-skills'
 REPO='https://github.com/mbilalbenli/delegation-skills'
 PROVIDERS={

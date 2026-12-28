@@ -21,4 +21,13 @@ class ReleaseCatalogTests(unittest.TestCase):
   self.assertFalse((ROOT/'plugins/dlg-board').exists()); self.assertFalse(any(p.is_symlink() for p in (ROOT/'plugins').rglob('*')))
   for p in (ROOT/'plugins').rglob('*.json'):
    self.assertNotIn('MBBe-Software/agent-skills',p.read_text(encoding="utf-8"))
+ def test_skill_frontmatter_is_valid_yaml(self):
+  # Unquoted YAML values may not contain ': ' or ' #'; strict clients reject the whole skill.
+  files=list((ROOT/'plugins').glob('*/skills/*/SKILL.md'));self.assertEqual(len(files),2*len(PROVIDERS))
+  for path in files:
+   with self.subTest(path=path.parts[-4]):
+    header=path.read_text(encoding="utf-8").split('---\n')[1]
+    for line in header.splitlines():
+     value=line.partition(': ')[2]
+     if value[:1] not in ('"',"'"): self.assertNotRegex(value,r':(\s|$)|\s#')
 if __name__=='__main__': unittest.main()

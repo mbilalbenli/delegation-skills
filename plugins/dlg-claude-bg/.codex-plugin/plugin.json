@@ -1,6 +1,6 @@
 {
   "name": "dlg-claude-bg",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "description": "Delegate bounded background work to Claude Code and monitor the same session. Safe: keeps approval prompts and sandboxing by default.",
   "author": {
     "name": "Muhammed Bilal Benli"

@@ -1,6 +1,6 @@
 ---
 name: ds
-description: Delegate a bounded task to a monitored OpenCode (for example, a DeepSeek model) worker, choose a current model, verify results, and resume the same session when needed. Yolo variant: workers run without approval prompts by default.
+description: Delegate a bounded task to a monitored OpenCode (for example, a DeepSeek model) worker, choose a current model, verify results, and resume the same session when needed. This yolo variant runs workers without approval prompts by default.
 ---
 
 # dlg:ds
